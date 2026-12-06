@@ -1,0 +1,291 @@
+schema: v1
+project: yandex-takehome
+phase: implement
+status: in_progress
+step: W2_plan
+updated_at: "2026-12-06"
+approvals:
+  prepare:
+    status: approved
+    date: "2026-12-01"
+    note: Harness готов; состав ролей и системные промпты согласованы.
+  roster:
+    status: approved
+    date: "2026-12-01"
+    note: researcher, planner, implementer, verifier обязательные; challenger опциональный.
+  concept:
+    status: approved
+    date: "2026-12-02"
+    note: Концепция v2 утверждена; D-038 и D-039 accepted.
+  research:
+    status: approved
+    date: "2026-12-02"
+    note: Research завершён; идентичность PAT принята; COMMENT — базовая функциональность.
+  scope:
+    status: approved
+    date: "2026-12-02"
+    note: SQ-1…SQ-7 закрыты; D-049…D-057 accepted; scope переведён в spec.
+  spec:
+    status: approved
+    date: "2026-12-02"
+    note: Spec v1 утверждён; Q-SP-1…Q-SP-12 resolved; гейт spec закрыт.
+  decomposition:
+    status: approved
+    date: "2026-12-02"
+    note: Декомпозиция утверждена; W1 T-1…T-10 + T-11 polling; T-10 ждёт реальный PR.
+current_plan: docs/06-implementation/plans/w1-vertical-slice.md
+plan_status: done
+artifacts:
+  brief: docs/00-process/brief.md
+  process: docs/00-process/process.md
+  decision_log: docs/00-process/decision-log.md
+  agents: docs/00-process/agents.md
+  plan_template: docs/00-process/templates/plan.md
+  concept_source: docs/01-concept/concept-v1.md
+  concept: docs/01-concept/concept.md
+  research: docs/02-research/research.md
+  sources: docs/02-research/sources.md
+open_questions:
+  - id: Q-1
+    question: Какой состав сабагентов утверждаем для фаз concept/research/scope/spec/decompose/implement/verify?
+    status: closed
+    answer: Вариант D; planner вместо architect; challenger опционален.
+  - id: Q-2
+    question: Согласовать системные промпты ролей researcher, planner, implementer, verifier, challenger.
+    status: closed
+    answer: Согласовано пользователем 2026-12-01.
+  - id: Q-3
+    question: Получить от пользователя готовую концепцию.
+    status: closed
+    answer: Получена 2026-12-01, сохранена в docs/01-concept/concept-v1.md.
+  - id: Q-4
+    question: Утвердить концепцию для перехода к research.
+    status: closed
+    answer: Утверждена 2026-12-02.
+  - id: Q-5
+    question: Провести challenger-ревью концепции.
+    status: closed
+    answer: Два прохода завершены; блокеров нет.
+  - id: Q-6
+    question: Подтвердить D-038 и D-039.
+    status: closed
+    answer: D-038 accepted (B пишет текст, C публикует); D-039 accepted (PAT + системный allowlist).
+  - id: Q-7
+    question: Провести research по ключевым вопросам и обновить research.md/sources.md.
+    status: closed
+    answer: Research завершён; 860 строк, 59 источников. Ключевые ограничения зафиксированы в research.md.
+  - id: Q-8
+    question: Идентичность GitHub: использовать PAT Романа (действия от его имени, нельзя approve собственный PR) или отдельный machine-аккаунт/PAT?
+    status: closed
+    answer: PAT Романа; действия от его имени — ожидаемое поведение. Review/comment работают; self-approve невозможен; approve на чужом PR можно проверить позже.
+  - id: Q-9
+    question: Оставлять ли approve/request changes в прототипе с учётом идентичности PAT и self-test на PR Романа?
+    status: closed
+    answer: COMMENT — базовая функциональность; approve/request changes не исключаются и разбираются на декомпозиции. При наличии времени проверить на PR другого пользователя.
+  - id: Q-10
+    question: Как сочетать OpenCode и git: изолированный checkout/worktree, отсутствие мусора, очистка после прогона?
+    status: open
+    phase: scope/spec
+  - id: Q-11
+    question: Контракт follow-up в ту же OpenCode-сессию: маппинг GitHub thread/comment → session, resume, stale-session, лимиты.
+    status: open
+    phase: spec
+  - id: Q-12
+    question: Редакция/блокировка секретов и PII в публикуемом тексте C при сохранении D-038 (без переписывания стиля).
+    status: open
+    phase: spec
+  - id: Q-13
+    question: Рассмотреть scope.md и ответить на SQ-1…SQ-7; после этого закрыть гейт scope.
+    status: closed
+    answer: SQ-1…SQ-7 закрыты 2026-12-02; scope approved; D-049…D-057 accepted.
+  - id: Q-14
+    question: Подготовить spec.md и получить явное утверждение пользователя до декомпозиции и реализации.
+    status: closed
+    phase: spec
+    answer: spec.md подготовлен и утверждён 2026-12-02.
+  - id: Q-15
+    question: Утвердить spec или вернуть на правки; подтвердить Q-SP-1…Q-SP-12.
+    status: closed
+    phase: spec
+    answer: Q-SP-1…Q-SP-12 подтверждены; spec утверждён 2026-12-02.
+  - id: Q-16
+    question: Подготовить декомпозицию spec на эпики, задачи, DoD, зависимости и порядок; затем утвердить её.
+    status: closed
+    phase: decompose
+    answer: decomposition.md готов и утверждён 2026-12-02.
+  - id: Q-17
+    question: Подтвердить QD-1…QD-5 и утвердить декомпозицию; после этого создать план w1-vertical-slice и начать реализацию.
+    status: closed
+    phase: decompose
+    answer: Декомпозиция утверждена; polling T-11 в W1; Docker socket принят с риском; T-10 ждёт реальный PR; одного PR достаточно.
+  - id: Q-18
+    question: Предоставить реальный non-draft same-repo PR в `yandex-takehome` для T-10.
+    status: closed
+    phase: implement
+    answer: Создан PR #1 https://github.com/BorisSmorodin/yandex-takehome/pull/1 (branch live-review-probe, head cb691de, non-draft, same-repo, open) с разрешения пользователя.
+  - id: Q-19
+    question: Создать живой план `w1-vertical-slice.md` с T-1…T-11 и статусами; T-10 — blocked до появления PR.
+    status: closed
+    phase: implement
+    answer: План создан 2026-12-02; T-1 — текущий фокус.
+  - id: Q-20
+    question: Реализовать и независимо проверить T-1 (каркас `reviewer/`, конфиг, tooling).
+    status: closed
+    phase: implement
+    answer: T-1 APPROVE 2026-12-02; отчёт docs/07-verification/T-1.md.
+  - id: Q-21
+    question: Реализовать и независимо проверить T-2 (Compose, PostgreSQL, схема, migrations).
+    status: closed
+    phase: implement
+    answer: Verifier APPROVE; Q-T2-1 LIMIT (canonical Docker build не проверен); F-1 исправлен.
+  - id: Q-22
+    question: Исправить F-1 (герметичность тестов к локальным `.env`) и traceability F-2…F-4.
+    status: closed
+    phase: implement
+    answer: F-1…F-4 исправлены; 135 тестов с PostgreSQL, ruff/mypy зелёные.
+  - id: Q-23
+    question: Реализовать и независимо проверить T-3 (webhook, фильтры, очередь).
+    status: closed
+    phase: implement
+    answer: T-3 APPROVE 2026-12-02; 262 теста с PostgreSQL; F-1…F-4 closed.
+  - id: Q-24
+    question: Исправить F-1…F-4 T-3 и повторно проверить.
+    status: closed
+    phase: implement
+    answer: Исправлено; verifier APPROVE.
+  - id: Q-25
+    question: Реализовать и независимо проверить T-4 (worker, claim/lease, checkout, input, cleanup).
+    status: closed
+    phase: implement
+    answer: T-4 APPROVE 2026-12-02; 355 тестов с PostgreSQL; F-1…F-8 closed.
+  - id: Q-26
+    question: Исправить F-1…F-8 T-4, включая lease recovery running run и atomic ownership; затем повторная проверка.
+    status: closed
+    phase: implement
+    answer: Исправлено; verifier APPROVE.
+  - id: Q-27
+    question: Исправить residual F-1 (cleanup после commit), обновить plan/decision log и тестовые фикстуры; затем финальная проверка T-4.
+    status: closed
+    phase: implement
+    answer: Исправлено; residual race закрыт, T-4 APPROVE.
+  - id: Q-28
+    question: Реализовать и независимо проверить T-5 (B-контейнер, agent config, permissions).
+    status: closed
+    phase: implement
+    answer: T-5 APPROVE 2026-12-02; 381 тест с PostgreSQL; F-1…F-4 closed.
+  - id: Q-29
+    question: Исправить F-1…F-4 T-5 и повторно проверить.
+    status: closed
+    phase: implement
+    answer: Исправлено; verifier APPROVE.
+  - id: Q-30
+    question: Реализовать и независимо проверить T-6 (runner, JSONL parser, запуск B).
+    status: closed
+    phase: implement
+    answer: T-6 APPROVE 2026-12-02; 454 теста с PostgreSQL; F-1…F-4 closed.
+  - id: Q-31
+    question: Исправить F-1…F-4 T-6 и повторно проверить.
+    status: closed
+    phase: implement
+    answer: Исправлено; verifier APPROVE.
+  - id: Q-32
+    question: Реализовать и независимо проверить T-7 (JSON extraction, strict validation, repair).
+    status: closed
+    phase: implement
+    answer: T-7 APPROVE 2026-12-02; 623 теста с PostgreSQL; F-1/F-2 closed.
+  - id: Q-33
+    question: Исправить F-1/F-2 T-7 и подтвердить Q-T7-1 (last complete block per spec); затем повторная проверка.
+    status: closed
+    phase: implement
+    answer: Исправлено; verifier APPROVE.
+  - id: Q-34
+    question: Реализовать и независимо проверить T-8 (publisher, inline mapping, 422 fallback, базовая output safety).
+    status: closed
+    phase: implement
+    answer: T-8 APPROVE 2026-12-02; 784 теста с PostgreSQL; F-1…F-8 closed.
+  - id: Q-35
+    question: Исправить F-1…F-5 T-8 (raw JSON/severity/phone/hunk counts) и повторно проверить.
+    status: closed
+    phase: implement
+    answer: Исправлено; закрыто.
+  - id: Q-36
+    question: Исправить F-6 T-8 (bare/dot/mixed phone, не портить date/time) и финально проверить.
+    status: closed
+    phase: implement
+    answer: Исправлено; закрыто.
+  - id: Q-37
+    question: Исправить F-7/F-8 T-8 (version/ID vs dot-phone, tel: URI) и финально проверить.
+    status: closed
+    phase: implement
+    answer: Исправлено; T-8 APPROVE.
+  - id: Q-38
+    question: Реализовать и независимо проверить T-9 (полный pipeline, dry-run E2E, persistence, timeout/retry).
+    status: closed
+    phase: implement
+    answer: T-9 APPROVE 2026-12-02; 831 теста с PostgreSQL; F-1…F-5 closed.
+  - id: Q-39
+    question: Исправить F-1…F-5 T-9 (host-visible RUN_ROOT/config mounts, Docker GID, env split, docs/ignore) и повторно проверить.
+    status: closed
+    phase: implement
+    answer: Исправлено; verifier APPROVE.
+  - id: Q-40
+    question: Реализовать и независимо проверить T-11 (polling reconciliation, live-канал W1).
+    status: closed
+    phase: implement
+    answer: T-11 APPROVE 2026-12-02; 869 тестов с PostgreSQL; F-1/F-6 closed.
+  - id: Q-41
+    question: Исправить F-1/F-6/F-2…F-5 T-11 и повторно проверить.
+    status: closed
+    phase: implement
+    answer: Исправлено; закрыто.
+  - id: Q-42
+    question: Исправить F-6/F-7/F-8/F-9 T-11 (local superseded recovery, docs, trigger) и повторно проверить.
+    status: closed
+    phase: implement
+    answer: Исправлено; verifier APPROVE.
+  - id: Q-43
+    question: T-10 — реальный PR и live polling → B → COMMENT review; нужны PR, PAT, Alfagen key и B image.
+    status: closed
+    phase: implement
+    answer: Live-прогон успешен 2026-12-03 (D-114/D-119): polling → queue → worker → B → validation → publication; финальный run 300c6c1e → review 6160814110 на commit d7392e6, review_id/published_at персистятся. Дефекты D-115/D-116/D-118 закрыты и проверены.
+  - id: Q-44
+    question: Canonical Docker build app/B из pinned digest и non-root/OpenCode probes.
+    status: closed
+    phase: implement
+    answer: Собраны 2026-12-02; app uid 10001, B uid 10002, opencode v2.4.2; D-109. B пересобран 2026-12-03 после правок entrypoint (D-117).
+  - id: Q-45
+    question: B не доверяет внутреннему CA Alfa-Bank; добавить операторский CA bundle для B.
+    status: closed
+    phase: implement
+    answer: Реализовано (D-111/D-113): B_CA_CERT_HOST_PATH + B_CA_CERT_CONTAINER_PATH + compose.ca.yaml; live TLS к Alfagen подтверждён; F-2/F-4 исправляются.
+  - id: Q-46
+    question: Live T-10 выявил git dubious ownership после lock_down на bind mount.
+    status: closed
+    phase: implement
+    answer: Исправлено (D-115): safe.directory только для пути текущего run через GIT_CONFIG_* env.
+  - id: Q-47
+    question: Live T-10 выявил двойной импорт app.worker под python -m и потерю review_id/published_at.
+    status: closed
+    phase: implement
+    answer: Исправлено (D-116): `app.worker_entry`/`app.poller_entry`, сравнения enum по значению, регрессионный тест на дублированный модуль. Живой прогон подтвердил персистенс (D-119).
+  - id: Q-48
+    question: Живой ре-прогон T-10 после фиксов и независимая проверка T-10.
+    status: closed
+    phase: implement
+    answer: Live успешен (review 6160814110, run 300c6c1e, review_id/published_at заполнены). Verifier раунды 1–4: F-1…F-10, F-12…F-14 закрыты; остались F-11/F-15.
+  - id: Q-49
+    question: Исправить F-1…F-5 T-10 (план, CA-атрибуция, entrypoint-тест, spec) и повторно проверить.
+    status: closed
+    phase: implement
+    answer: Исправлено; раунды 2–4 подтвердили закрытие F-1…F-10, F-12…F-14.
+  - id: Q-50
+    question: Остаточные findings T-10 (F-11 план, F-15 state/decision log) и инцидент с секретом в tool-output (D-122).
+    status: closed
+    phase: implement
+    answer: T-10 APPROVE (D-125). F-1…F-32 закрыты; 921 тест; live run 300c6c1e → review 6160814110. D-122: ротируется только GITHUB_PAT; контракт секретов ужесточён в AGENTS.md §5, agents.md §4.1 и ролевых файлах.
+  - id: Q-51
+    question: W1 exit — закрыть PR #1 (B-8) и ротировать GITHUB_PAT; перевести T-10 в verified.
+    status: closed
+    phase: implement
+    answer: Контрольный прогон 2026-12-06 успешен (run 0df9dbdf → review 6211442827, 6 inline). Пользователь решил оставить ротацию GITHUB_PAT техническим долгом до конца разработки (D-126); PR #1 остаётся для дальнейших прогонов. W1 закрывается по функциональным критериям, ротация — в долг.
+next: W2_plan

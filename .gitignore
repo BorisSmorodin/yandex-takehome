@@ -221,3 +221,11 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Reviewer local run data (T-9): dry-run evidence and Compose host run-root
+dry-run-artifacts/
+reviewer/dry-run-artifacts/
+reviewer/runs/
+
+# macOS Finder metadata
+.DS_Store
