@@ -1,0 +1,31 @@
+# Optional Compose override: internal CA bundle for B -> provider TLS (D-111).
+#
+# B is started by the worker, but the Docker daemon resolves bind-mount sources
+# on the host (B_CA_CERT_HOST_PATH). The runner preflight runs inside the worker
+# container, which by default sees only RUN_ROOT, the product config and the
+# Docker socket. This overlay makes the CA file visible to both:
+#
+#   host file  --(bind, source B_CA_CERT_HOST_PATH)-->  worker container path
+#   (B_CA_CERT_CONTAINER_PATH, default /opt/reviewer/ca/ca.pem)
+#
+# The same container path is passed to the app as env so the preflight checks a
+# file the worker can actually read. The worker still hands the host path to the
+# daemon as the B mount source.
+#
+# Usage (from `reviewer/`, with containers/.env that sets POSTGRES_PASSWORD and
+# B_CA_CERT_HOST_PATH):
+#
+#   docker compose -f containers/compose.yaml -f containers/compose.ca.yaml up -d
+#
+# Without this overlay the base compose works unchanged and B trusts only the
+# public roots baked into the image. No secret or PEM content lives here.
+#
+# The PEM must be readable by the worker uid/gid 10001 (mode 0644 is enough)
+# and must contain certificates only, never a private key.
+
+services:
+  worker:
+    volumes:
+      - "${B_CA_CERT_HOST_PATH:?set B_CA_CERT_HOST_PATH to an absolute host path to the PEM bundle}:${B_CA_CERT_CONTAINER_PATH:-/opt/reviewer/ca/ca.pem}:ro"
+    environment:
+      B_CA_CERT_CONTAINER_PATH: "${B_CA_CERT_CONTAINER_PATH:-/opt/reviewer/ca/ca.pem}"

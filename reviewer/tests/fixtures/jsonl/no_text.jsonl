@@ -1,0 +1,2 @@
+{"type":"step_start","timestamp":1,"sessionID":"ses_no_text","part":{"id":"prt_1","sessionID":"ses_no_text","messageID":"msg_1","type":"step-start"}}
+{"type":"step_finish","timestamp":2,"sessionID":"ses_no_text","part":{"id":"prt_2","sessionID":"ses_no_text","messageID":"msg_1","type":"step-finish","reason":"stop","cost":0,"tokens":{"input":1,"output":2}}}

@@ -1,0 +1,17 @@
+.venv
+**/__pycache__
+*.py[cod]
+.pytest_cache
+.mypy_cache
+.ruff_cache
+.env
+.env.*
+containers
+tests
+agent
+
+# B build context: only its entrypoint and env file are needed from containers/.
+!containers/
+containers/*
+!containers/b-entrypoint.sh
+!containers/b-env.sh

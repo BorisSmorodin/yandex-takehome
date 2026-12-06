@@ -1,0 +1,84 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+
+  // OpenCode 2.4.2 is pinned by containers/Dockerfile.b. This product config
+  // is mounted read-only at /opt/reviewer/config inside B.
+  //
+  // The provider endpoint and credential come only from the B environment:
+  //   ALFAGEN_BASE_URL, ALFAGEN_API_KEY
+  // No real URL, token or key is stored in this repository.
+  "model": "alfagen/VIP-EVC-DeepSeek-V4.1-Flash",
+  "default_agent": "review-orchestrator",
+
+  "providers": {
+    "alfagen": {
+      "name": "AlfaGen",
+      "env": ["ALFAGEN_API_KEY"],
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "{env:ALFAGEN_BASE_URL}"
+      },
+      "models": {
+        "VIP-EVC-DeepSeek-V4.1-Flash": {
+          "name": "VIP-EVC-DeepSeek-V4.1-Flash",
+          "capabilities": {
+            "tools": true,
+            "input": ["text"],
+            "output": ["text"]
+          },
+          "settings": {
+            "reasoningEffort": "max"
+          },
+          "limit": {
+            "context": 1000000,
+            "output": 30000
+          }
+        }
+      }
+    }
+  },
+
+  // Hard policy: the product provider is the only usable provider, so
+  // OpenCode cannot fall back to another provider or model. MCP servers,
+  // plugins, web search and every skill except the product skill are denied
+  // before a model call can use them.
+  "policies": [
+    { "action": "provider.use", "resource": "*", "effect": "deny" },
+    { "action": "provider.use", "resource": "alfagen", "effect": "allow" },
+    { "action": "mcp.use", "resource": "*", "effect": "deny" },
+    { "action": "plugin.use", "resource": "*", "effect": "deny" },
+    { "action": "websearch.use", "resource": "*", "effect": "deny" },
+    { "action": "skill.use", "resource": "*", "effect": "deny" },
+    { "action": "skill.use", "resource": "review-output", "effect": "allow" }
+  ],
+
+  // Read-only product policy. The first rule denies every action; the later
+  // rules open exactly the safe actions. B runs with cwd /workspace and only
+  // has read-only mounts for repo/, input/ and this config.
+  "permissions": [
+    { "action": "*", "resource": "*", "effect": "deny" },
+    { "action": "read", "resource": "repo/**", "effect": "allow" },
+    { "action": "read", "resource": "input/**", "effect": "allow" },
+    { "action": "read", "resource": "/workspace/repo/**", "effect": "allow" },
+    { "action": "read", "resource": "/workspace/input/**", "effect": "allow" },
+    { "action": "grep", "resource": "*", "effect": "allow" },
+    { "action": "glob", "resource": "*", "effect": "allow" },
+    { "action": "subagent", "resource": "review-context", "effect": "allow" },
+    { "action": "subagent", "resource": "review-security", "effect": "allow" },
+    { "action": "subagent", "resource": "review-style", "effect": "allow" },
+    { "action": "skill", "resource": "review-output", "effect": "allow" },
+
+    // Explicit denies for the dangerous actions required by spec §7.3.
+    { "action": "shell", "resource": "*", "effect": "deny" },
+    { "action": "edit", "resource": "*", "effect": "deny" },
+    { "action": "webfetch", "resource": "*", "effect": "deny" },
+    { "action": "websearch", "resource": "*", "effect": "deny" },
+    { "action": "external_directory", "resource": "*", "effect": "deny" },
+    { "action": "question", "resource": "*", "effect": "deny" },
+    { "action": "execute", "resource": "*", "effect": "deny" }
+  ],
+
+  // No OpenCode plugins or MCP servers are part of the product. The provider
+  // package above is an AI SDK provider package, not a plugin.
+  "plugins": []
+}

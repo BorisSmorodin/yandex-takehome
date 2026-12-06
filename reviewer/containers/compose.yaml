@@ -1,0 +1,254 @@
+name: reviewer
+
+# Local/reference Compose stack for C (API + worker) + PostgreSQL 16
+# (spec §10.1, D-073). Copy containers/.env.example to containers/.env and set
+# POSTGRES_PASSWORD. PostgreSQL has no published port in this file; use
+# compose.test.yaml for host-side integration tests.
+#
+# B (containers/Dockerfile.b) is intentionally NOT a Compose service. The C
+# worker starts one ephemeral B container per run via the Docker API with
+# read-only repo/input/config mounts, a tmpfs /tmp and only the pre-created
+# `reviewer-provider` network. See containers/README.md (T-5/T-6/T-9).
+
+x-app-image: &app-image
+  build:
+    context: ..
+    dockerfile: containers/Dockerfile
+  image: ${APP_IMAGE:-reviewer-app:local}
+
+# C app environment shared by the API and worker processes. The API needs the
+# webhook secret/PAT for the webhook process; the worker needs the PAT for
+# checkout/publication. B-only variables are added only in the worker anchor
+# below.
+x-app-environment: &app-environment
+  PROCESSING_ENABLED: "${PROCESSING_ENABLED:-true}"
+  DRY_RUN: "${DRY_RUN:-false}"
+  # Full lower-case owner/name; a bare name never matches (fail closed).
+  # Override ALLOWLIST_REPOS in containers/.env for another repository.
+  ALLOWLIST_REPOS: "${ALLOWLIST_REPOS:-borissmorodin/yandex-takehome}"
+  GITHUB_API_BASE_URL: "${GITHUB_API_BASE_URL:-https://api.github.com}"
+  GITHUB_PAT: "${GITHUB_PAT:-}"
+  GITHUB_WEBHOOK_SECRET: "${GITHUB_WEBHOOK_SECRET:-}"
+  WEBHOOK_PATH: "${WEBHOOK_PATH:-/webhooks/github}"
+  MAX_WEBHOOK_BYTES: "${MAX_WEBHOOK_BYTES:-26214400}"
+  DATABASE_URL: "postgresql+asyncpg://${POSTGRES_USER:-reviewer}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in containers/.env}@postgres:5432/${POSTGRES_DB:-reviewer}"
+  SQLITE_PATH: "${SQLITE_PATH:-}"
+  POLL_INTERVAL_SECONDS: "${POLL_INTERVAL_SECONDS:-60}"
+  POLL_JITTER_SECONDS: "${POLL_JITTER_SECONDS:-10}"
+  POLL_BOOTSTRAP_WINDOW_MINUTES: "${POLL_BOOTSTRAP_WINDOW_MINUTES:-15}"
+  POLL_MAX_PRS_PER_REPO: "${POLL_MAX_PRS_PER_REPO:-100}"
+  DEBOUNCE_SECONDS: "${DEBOUNCE_SECONDS:-45}"
+  MAX_RUNS_PER_PR_PER_DAY: "${MAX_RUNS_PER_PR_PER_DAY:-5}"
+  RUN_TIMEOUT_SECONDS: "${RUN_TIMEOUT_SECONDS:-3600}"
+  CHECKOUT_TIMEOUT_SECONDS: "${CHECKOUT_TIMEOUT_SECONDS:-120}"
+  PUBLICATION_TIMEOUT_SECONDS: "${PUBLICATION_TIMEOUT_SECONDS:-60}"
+  MAX_TRANSIENT_RETRIES: "${MAX_TRANSIENT_RETRIES:-2}"
+  MAX_REPAIR_ATTEMPTS: "${MAX_REPAIR_ATTEMPTS:-1}"
+  WORKER_CONCURRENCY: "${WORKER_CONCURRENCY:-1}"
+  LEASE_SECONDS: "${LEASE_SECONDS:-900}"
+  HEARTBEAT_SECONDS: "${HEARTBEAT_SECONDS:-30}"
+  MAX_FINDINGS: "${MAX_FINDINGS:-40}"
+  MAX_INLINE_FINDINGS: "${MAX_INLINE_FINDINGS:-25}"
+  MAX_SUMMARY_CHARS: "${MAX_SUMMARY_CHARS:-8000}"
+  MAX_FINDING_MESSAGE_CHARS: "${MAX_FINDING_MESSAGE_CHARS:-4000}"
+  MAX_FINDING_TITLE_CHARS: "${MAX_FINDING_TITLE_CHARS:-200}"
+  REVIEW_LANGUAGE: "${REVIEW_LANGUAGE:-auto}"
+  DEFAULT_REVIEW_LANGUAGE: "${DEFAULT_REVIEW_LANGUAGE:-en}"
+  BLOCK_EXTERNAL_URLS: "${BLOCK_EXTERNAL_URLS:-true}"
+  SECRET_SCAN_ENABLED: "${SECRET_SCAN_ENABLED:-true}"
+  LOG_RETENTION_DAYS: "${LOG_RETENTION_DAYS:-30}"
+  DB_RETENTION_DAYS: "${DB_RETENTION_DAYS:-30}"
+  DELIVERY_RETENTION_DAYS: "${DELIVERY_RETENTION_DAYS:-7}"
+  DEBUG_ARTIFACT_RETENTION_HOURS: "${DEBUG_ARTIFACT_RETENTION_HOURS:-24}"
+
+# C worker only. The provider key is needed by C to inject it into the ephemeral
+# B container; it is never passed to the API process and never logged.
+x-worker-environment: &worker-environment
+  <<: *app-environment
+  # The worker never handles webhook HMAC; keep the secret out of its env even
+  # though the shared API anchor defines the variable name.
+  GITHUB_WEBHOOK_SECRET: ""
+  # B bind mounts are resolved by the Docker daemon on the host. RUN_ROOT is
+  # the worker-visible container path; *_HOST_PATH is the corresponding
+  # absolute host path (F-1). Compose defaults assume `cd reviewer/`; override
+  # both in containers/.env for any other layout.
+  RUN_ROOT: "/var/lib/reviewer/runs"
+  RUN_ROOT_HOST_PATH: "${RUN_ROOT_HOST_PATH:-${PWD}/runs}"
+  REVIEWER_CONFIG_HOST_PATH: "${REVIEWER_CONFIG_HOST_PATH:-${PWD}/agent}"
+  # Optional internal CA bundle (D-111): absolute host path to a PEM file that
+  # is bind-mounted read-only into B at /opt/reviewer/ca/ca.pem. Empty = B uses
+  # only the public roots baked into the image. The PEM is never committed.
+  B_CA_CERT_HOST_PATH: "${B_CA_CERT_HOST_PATH:-}"
+  B_TIMEOUT_SECONDS: "${B_TIMEOUT_SECONDS:-3300}"
+  OPENCODE_VERSION: "${OPENCODE_VERSION:-2.4.2}"
+  OPENCODE_IMAGE: "${OPENCODE_IMAGE:-reviewer-b:2.4.2}"
+  OPENCODE_CONFIG_DIR: "/opt/reviewer/config"
+  OPENCODE_MODEL: "${OPENCODE_MODEL:-alfagen/VIP-EVC-DeepSeek-V4.1-Flash}"
+  ALFAGEN_BASE_URL: "${ALFAGEN_BASE_URL:-}"
+  ALFAGEN_API_KEY: "${ALFAGEN_API_KEY:-}"
+  B_PROVIDER_NETWORK: "${B_PROVIDER_NETWORK:-reviewer-provider}"
+  B_CPU_LIMIT: "${B_CPU_LIMIT:-2}"
+  B_MEMORY_LIMIT: "${B_MEMORY_LIMIT:-2g}"
+  B_PIDS_LIMIT: "${B_PIDS_LIMIT:-256}"
+  B_TMPFS_SIZE: "${B_TMPFS_SIZE:-512m}"
+
+# C poller only (T-11). It reconciles missed webhooks through the GitHub list
+# endpoint and the shared queue. It never starts B: no Docker socket, no B
+# image/provider variables, no run-root mount. The PAT is used for GET requests
+# only; the webhook secret is not needed and is explicitly removed.
+x-poller-environment: &poller-environment
+  <<: *app-environment
+  GITHUB_WEBHOOK_SECRET: ""
+
+services:
+  postgres:
+    # PostgreSQL 16.16; multi-arch index digest pinned on 2026-12-02.
+    # POSTGRES_IMAGE is an offline/mirror escape hatch; keep the pinned default.
+    image: ${POSTGRES_IMAGE:-postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d}
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: "${POSTGRES_USER:-reviewer}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in containers/.env}"
+      POSTGRES_DB: "${POSTGRES_DB:-reviewer}"
+      PGDATA: /var/lib/postgresql/data/pgdata
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+    # No ports: PostgreSQL is reachable only on the Compose network.
+
+  migrate:
+    <<: *app-image
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: "postgresql+asyncpg://${POSTGRES_USER:-reviewer}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in containers/.env}@postgres:5432/${POSTGRES_DB:-reviewer}"
+    command: ["alembic", "upgrade", "head"]
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+  app:
+    <<: *app-image
+    restart: unless-stopped
+    init: true
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    environment: *app-environment
+    ports:
+      - "127.0.0.1:${APP_PORT:-8000}:8000"
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/readyz', timeout=3)"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    stop_grace_period: 30s
+
+  worker:
+    <<: *app-image
+    restart: unless-stopped
+    init: true
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    environment: *worker-environment
+    command: ["python", "-m", "app.worker_entry"]
+    # Docker socket access for the non-root worker (F-2). DOCKER_GID must match
+    # the host socket group: `stat -c '%g' /var/run/docker.sock` on Linux,
+    # `stat -f %g /var/run/docker.sock` on macOS. The default 0 is a fallback
+    # that grants root-group access; set the real GID in production.
+    group_add:
+      - "${DOCKER_GID:-0}"
+    volumes:
+      # Host-visible bind, not a named volume: Docker daemon resolves B mount
+      # sources on the host (F-1). The worker writes here under RUN_ROOT.
+      - "${RUN_ROOT_HOST_PATH:-${PWD}/runs}:/var/lib/reviewer/runs"
+      # Product OpenCode config for the ephemeral B container (T-5/T-9).
+      - "${REVIEWER_CONFIG_HOST_PATH:-${PWD}/agent}:/opt/reviewer/config:ro"
+      # D-079 HIGH RISK: the worker starts ephemeral B containers through the
+      # Docker socket. Compromise of the worker equals host compromise. Only the
+      # worker gets the socket; the API process stays unprivileged.
+      - /var/run/docker.sock:/var/run/docker.sock
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    # The worker has no HTTP listener; this probes the dependencies it needs to
+    # make progress: PostgreSQL, the host-bound run root, and the Docker socket
+    # (F-1/F-2). The Docker restart policy recovers a crashed process.
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import os, socket; socket.create_connection(('postgres', 5432), 3).close(); assert os.access('/var/lib/reviewer/runs', os.W_OK); assert os.access('/var/run/docker.sock', os.W_OK)"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    stop_grace_period: 40s
+
+  poller:
+    <<: *app-image
+    restart: unless-stopped
+    init: true
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    environment: *poller-environment
+    command: ["python", "-m", "app.poller_entry"]
+    # Least privilege: no Docker socket, no run-root/config mounts and no B
+    # environment. Polling only reads GitHub and writes queue rows.
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import socket; socket.create_connection(('postgres', 5432), 3).close()"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    stop_grace_period: 30s
+
+volumes:
+  postgres-data:

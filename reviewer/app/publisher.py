@@ -1,0 +1,609 @@
+"""One ``COMMENT`` review publication path (T-8, spec §4.5/§4.6/§8).
+
+The publisher is a component, not the full pipeline: T-9 calls it with a
+validated review, the PR diff and the run's ``started_at``/``review_id``. It
+performs, in spec §8.2 order:
+
+1. allowlist, PAT, PR state/open/draft/merged and head SHA checks;
+2. position validation against the diff (invalid findings are dropped and the
+   review becomes incomplete);
+3. baseline output safety (hard secrets block; PII is redacted; external URLs,
+   instructions/shell, raw JSON and severity tables block);
+4. check-then-create: a recorded review id, or a listing of PAT-owner reviews
+   on the same commit since ``started_at - 5 minutes``;
+5. one POST with ``event=COMMENT``, or exactly one summary-only retry after a
+   position-related 422.
+
+It never approves, requests changes, adds an automation note or rewrites text.
+The caller (T-9) persists ``review_id``/``published_at`` and maps the result to
+the run state.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from enum import StrEnum
+from typing import Final
+
+from app.config import Settings
+from app.diff_positions import DiffPositions
+from app.github import (
+    GitHubAuthError,
+    GitHubError,
+    GitHubNotFoundError,
+    GitHubRateLimitError,
+    GitHubResponseError,
+    GitHubTransientError,
+    GitHubUnprocessableError,
+    PullRequestInfo,
+    ReviewCommentInput,
+    ReviewInfo,
+    ReviewPublicationProvider,
+)
+from app.output_safety import OutputSafety, SafetyBlockReason
+from app.review_schema import (
+    INCOMPLETE_REASON_PRIORITY,
+    MAX_FINDINGS,
+    MAX_INLINE_FINDINGS,
+    Finding,
+    IncompleteReason,
+    ReviewJson,
+)
+from app.webhook_payload import repo_in_allowlist
+
+logger = logging.getLogger(__name__)
+
+LOOKBACK_BEFORE_RUN: Final[timedelta] = timedelta(minutes=5)
+MAX_INLINE_COMMENTS: Final[int] = MAX_INLINE_FINDINGS
+
+# Stable publication failure/skip reasons. They are safe to log and persist.
+REASON_AUTH_FAILED: Final[str] = "auth_failed"
+REASON_OUTPUT_BLOCKED: Final[str] = "output_blocked"
+REASON_PUBLICATION_AMBIGUOUS: Final[str] = "publication_ambiguous"
+REASON_PUBLICATION_INVALID: Final[str] = "publication_invalid"
+REASON_UNPROCESSABLE: Final[str] = "github_unprocessable"
+REASON_RATE_LIMITED: Final[str] = "rate_limited"
+REASON_UNAVAILABLE: Final[str] = "github_unavailable"
+REASON_REPO_NOT_ALLOWLISTED: Final[str] = "repo_not_allowlisted"
+REASON_PR_NOT_OPEN: Final[str] = "pr_not_open"
+REASON_PR_DRAFT: Final[str] = "pr_draft"
+REASON_PR_MERGED: Final[str] = "pr_merged"
+REASON_PR_NOT_FOUND: Final[str] = "pr_not_found"
+REASON_HEAD_SHA_CHANGED: Final[str] = "head_sha_changed"
+
+
+class PublicationStatus(StrEnum):
+    """Terminal/retryable publication outcome for T-9."""
+
+    PUBLISHED = "published"
+    FAILED = "failed"
+    SKIPPED = "skipped"
+    SUPERSEDED = "superseded"
+    RETRY = "retry"
+
+
+@dataclass(frozen=True)
+class PublicationRequest:
+    """Inputs for one publication; contains no secrets."""
+
+    repo_full_name: str
+    pr_number: int
+    head_sha: str
+    review: ReviewJson
+    diff: bytes | str
+    started_at: datetime
+    review_id: int | None = None
+
+
+@dataclass(frozen=True)
+class PublicationResult:
+    """Outcome of one publication attempt."""
+
+    status: PublicationStatus
+    reason: str | None = None
+    error_message: str | None = None
+    retry_after_seconds: float | None = None
+    review_id: int | None = None
+    review_url: str | None = None
+    published_at: datetime | None = None
+    existing_review: bool = False
+    review_complete: bool | None = None
+    incomplete_reason: IncompleteReason | None = None
+    redacted_count: int = 0
+    inline_count: int = 0
+    dropped_inline: int = 0
+    summary_only: bool = False
+    block_reasons: tuple[SafetyBlockReason, ...] = ()
+
+
+@dataclass(frozen=True)
+class _PreparedReview:
+    summary: str
+    findings: tuple[Finding, ...]
+    review_complete: bool
+    incomplete_reason: IncompleteReason | None
+    redacted_count: int
+    dropped_inline: int
+
+
+@dataclass(frozen=True)
+class _LookupResult:
+    review: ReviewInfo | None = None
+    failure: PublicationResult | None = None
+
+
+class Publisher:
+    """Publish exactly one review, using check-then-create before every POST."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        github: ReviewPublicationProvider,
+        *,
+        safety: OutputSafety | None = None,
+        clock: Callable[[], datetime] | None = None,
+    ) -> None:
+        self._settings = settings
+        self._github = github
+        self._safety = safety if safety is not None else OutputSafety(settings)
+        self._clock = clock if clock is not None else (lambda: datetime.now(UTC))
+
+    async def publish(self, request: PublicationRequest) -> PublicationResult:
+        repo = request.repo_full_name.strip().lower()
+        head_sha = request.head_sha.strip().lower()
+        if not repo_in_allowlist(repo, self._settings.allowlist_repos):
+            return self._skip(REASON_REPO_NOT_ALLOWLISTED)
+        if not self._has_pat():
+            return self._failure(REASON_AUTH_FAILED)
+        invalid = self._invalid_request(request, repo, head_sha)
+        if invalid is not None:
+            return invalid
+
+        try:
+            pr = await self._github.get_pull_request(repo, request.pr_number)
+        except GitHubError as exc:
+            return self._github_failure(exc)
+        if pr.head_sha.strip().lower() != head_sha:
+            return self._superseded(REASON_HEAD_SHA_CHANGED)
+        skip_reason = self._pr_skip_reason(pr)
+        if skip_reason is not None:
+            return self._skip(skip_reason)
+
+        try:
+            owner_login = await self._github.get_authenticated_user()
+        except GitHubError as exc:
+            return self._github_failure(exc, not_found_is_skip=False)
+        if not owner_login.strip():
+            return self._failure(REASON_AUTH_FAILED)
+
+        prepared = self._prepare_review(request)
+        if isinstance(prepared, PublicationResult):
+            return prepared
+
+        try:
+            lookup = await self._find_existing(
+                request,
+                repo=repo,
+                head_sha=head_sha,
+                owner_login=owner_login,
+                summary=prepared.summary,
+            )
+        except GitHubError as exc:
+            return self._github_failure(exc)
+        if lookup.failure is not None:
+            return lookup.failure
+        if lookup.review is not None:
+            logger.info(
+                "publication_existing repo=%s pr=%s head_sha=%s review_id=%s "
+                "inline=%s dropped=%s redacted=%s incomplete=%s",
+                repo,
+                request.pr_number,
+                head_sha,
+                lookup.review.id,
+                len(prepared.findings),
+                prepared.dropped_inline,
+                prepared.redacted_count,
+                prepared.incomplete_reason.value
+                if prepared.incomplete_reason is not None
+                else "none",
+            )
+            return self._published(
+                lookup.review,
+                prepared,
+                existing_review=True,
+                summary_only=not prepared.findings,
+            )
+
+        comments = tuple(
+            ReviewCommentInput(
+                path=finding.path,
+                line=finding.line,
+                side=finding.side.value,
+                body=finding.message,
+                start_line=finding.start_line,
+                start_side=finding.start_side.value if finding.start_side is not None else None,
+            )
+            for finding in prepared.findings
+        )
+        try:
+            created = await self._github.create_review(
+                repo,
+                request.pr_number,
+                commit_id=head_sha,
+                body=prepared.summary,
+                comments=comments,
+            )
+        except GitHubUnprocessableError as exc:
+            if exc.position_related and comments:
+                return await self._retry_summary_only(
+                    request,
+                    repo=repo,
+                    head_sha=head_sha,
+                    prepared=prepared,
+                    dropped_inline=len(comments),
+                )
+            logger.warning(
+                "publication_unprocessable repo=%s pr=%s position_related=%s",
+                repo,
+                request.pr_number,
+                exc.position_related,
+            )
+            return self._failure(REASON_UNPROCESSABLE, prepared=prepared)
+        except GitHubError as exc:
+            return self._github_failure(exc, prepared=prepared)
+
+        logger.info(
+            "publication_created repo=%s pr=%s head_sha=%s review_id=%s inline=%s "
+            "dropped=%s redacted=%s incomplete=%s",
+            repo,
+            request.pr_number,
+            head_sha,
+            created.id,
+            len(comments),
+            prepared.dropped_inline,
+            prepared.redacted_count,
+            prepared.incomplete_reason.value if prepared.incomplete_reason is not None else "none",
+        )
+        return self._published(
+            created,
+            prepared,
+            existing_review=False,
+            summary_only=not comments,
+        )
+
+    def _invalid_request(
+        self,
+        request: PublicationRequest,
+        repo: str,
+        head_sha: str,
+    ) -> PublicationResult | None:
+        review = request.review
+        if request.pr_number < 1:
+            return self._failure(REASON_PUBLICATION_INVALID)
+        if not _is_sha(head_sha):
+            return self._failure(REASON_PUBLICATION_INVALID)
+        if request.started_at.tzinfo is None:
+            return self._failure(REASON_PUBLICATION_INVALID)
+        if (
+            review.repo != repo
+            or review.pr_number != request.pr_number
+            or review.head_sha != head_sha
+        ):
+            return self._failure("review_context_mismatch")
+        if len(review.findings) > MAX_FINDINGS:
+            return self._failure(REASON_PUBLICATION_INVALID)
+        if review.review_complete and review.incomplete_reason is not None:
+            return self._failure(REASON_PUBLICATION_INVALID)
+        if not review.review_complete and review.incomplete_reason is None:
+            return self._failure(REASON_PUBLICATION_INVALID)
+        return None
+
+    def _prepare_review(
+        self,
+        request: PublicationRequest,
+    ) -> _PreparedReview | PublicationResult:
+        review = request.review
+        positions = DiffPositions.parse(request.diff)
+        valid_findings, dropped = positions.filter_findings(review.findings)
+        if len(valid_findings) > MAX_INLINE_COMMENTS:
+            # T-7 already applies the cap; fail closed rather than silently
+            # changing a review that bypassed validation.
+            return self._failure(REASON_PUBLICATION_INVALID)
+
+        reason = review.incomplete_reason
+        if dropped:
+            reason = _merge_reason(reason, IncompleteReason.INLINE_POSITION_INVALID)
+        review_complete = reason is None
+
+        summary_scan = self._safety.scan(review.summary)
+        if summary_scan.blocked:
+            return self._blocked(summary_scan.reasons, review_complete, reason)
+
+        redacted_count = summary_scan.redacted_count
+        redacted_findings: list[Finding] = []
+        block_reasons: list[SafetyBlockReason] = []
+        for finding in valid_findings:
+            message_scan = self._safety.scan(finding.message)
+            redacted_count += message_scan.redacted_count
+            if message_scan.blocked:
+                block_reasons.extend(message_scan.reasons)
+                continue
+            redacted_text = message_scan.text
+            if redacted_text is None:
+                block_reasons.append(SafetyBlockReason.EMPTY_AFTER_REDACTION)
+                continue
+            redacted_findings.append(finding.model_copy(update={"message": redacted_text}))
+        if block_reasons:
+            return self._blocked(tuple(dict.fromkeys(block_reasons)), review_complete, reason)
+
+        return _PreparedReview(
+            summary=summary_scan.text or "",
+            findings=tuple(redacted_findings),
+            review_complete=review_complete,
+            incomplete_reason=reason,
+            redacted_count=redacted_count,
+            dropped_inline=dropped,
+        )
+
+    async def _find_existing(
+        self,
+        request: PublicationRequest,
+        *,
+        repo: str,
+        head_sha: str,
+        owner_login: str,
+        summary: str,
+    ) -> _LookupResult:
+        if request.review_id is not None:
+            try:
+                recorded = await self._github.get_review(
+                    repo,
+                    request.pr_number,
+                    request.review_id,
+                )
+            except GitHubNotFoundError:
+                recorded = None
+            if recorded is not None and recorded.commit_id == head_sha:
+                return _LookupResult(review=recorded)
+
+        reviews = await self._github.list_reviews(repo, request.pr_number)
+        cutoff = request.started_at - LOOKBACK_BEFORE_RUN
+        owner = owner_login.casefold()
+        candidates: list[ReviewInfo] = []
+        for review in reviews:
+            if review.commit_id != head_sha:
+                continue
+            if (review.user_login or "").casefold() != owner:
+                continue
+            # Spec §4.5: only reviews submitted at/after started_at - 5 min can
+            # be a duplicate of this run. A missing timestamp is not such a
+            # review (pending drafts are ignored by this check).
+            if review.submitted_at is None:
+                continue
+            if review.submitted_at < cutoff:
+                continue
+            candidates.append(review)
+
+        if len(candidates) > 1:
+            logger.warning(
+                "publication_ambiguous repo=%s pr=%s head_sha=%s candidates=%s",
+                repo,
+                request.pr_number,
+                head_sha,
+                len(candidates),
+            )
+            return _LookupResult(failure=self._failure(REASON_PUBLICATION_AMBIGUOUS))
+        if len(candidates) == 1:
+            candidate = candidates[0]
+            if candidate.body == summary:
+                return _LookupResult(review=candidate)
+            logger.warning(
+                "publication_ambiguous repo=%s pr=%s head_sha=%s reason=body_mismatch",
+                repo,
+                request.pr_number,
+                head_sha,
+            )
+            return _LookupResult(failure=self._failure(REASON_PUBLICATION_AMBIGUOUS))
+        return _LookupResult()
+
+    async def _retry_summary_only(
+        self,
+        request: PublicationRequest,
+        *,
+        repo: str,
+        head_sha: str,
+        prepared: _PreparedReview,
+        dropped_inline: int,
+    ) -> PublicationResult:
+        reason = _merge_reason(
+            prepared.incomplete_reason,
+            IncompleteReason.INLINE_POSITION_INVALID,
+        )
+        retry_prepared = _PreparedReview(
+            summary=prepared.summary,
+            findings=(),
+            review_complete=False,
+            incomplete_reason=reason,
+            redacted_count=prepared.redacted_count,
+            dropped_inline=prepared.dropped_inline + dropped_inline,
+        )
+        logger.info(
+            "publication_retry_summary_only repo=%s pr=%s head_sha=%s dropped_inline=%s",
+            repo,
+            request.pr_number,
+            head_sha,
+            dropped_inline,
+        )
+        try:
+            created = await self._github.create_review(
+                repo,
+                request.pr_number,
+                commit_id=head_sha,
+                body=prepared.summary,
+                comments=(),
+            )
+        except GitHubUnprocessableError:
+            return self._failure(REASON_UNPROCESSABLE, prepared=retry_prepared)
+        except GitHubError as exc:
+            return self._github_failure(exc, prepared=retry_prepared)
+        return self._published(
+            created,
+            retry_prepared,
+            existing_review=False,
+            summary_only=True,
+        )
+
+    def _published(
+        self,
+        review: ReviewInfo,
+        prepared: _PreparedReview,
+        *,
+        existing_review: bool,
+        summary_only: bool,
+    ) -> PublicationResult:
+        published_at = review.submitted_at or self._now()
+        return PublicationResult(
+            status=PublicationStatus.PUBLISHED,
+            review_id=review.id,
+            review_url=review.html_url,
+            published_at=published_at,
+            existing_review=existing_review,
+            review_complete=prepared.review_complete,
+            incomplete_reason=prepared.incomplete_reason,
+            redacted_count=prepared.redacted_count,
+            inline_count=len(prepared.findings),
+            dropped_inline=prepared.dropped_inline,
+            summary_only=summary_only,
+        )
+
+    def _blocked(
+        self,
+        reasons: Sequence[SafetyBlockReason],
+        review_complete: bool,
+        incomplete_reason: IncompleteReason | None,
+    ) -> PublicationResult:
+        stable = tuple(dict.fromkeys(reasons))
+        logger.warning(
+            "publication_blocked reasons=%s",
+            ",".join(reason.value for reason in stable),
+        )
+        return PublicationResult(
+            status=PublicationStatus.FAILED,
+            reason=REASON_OUTPUT_BLOCKED,
+            error_message=REASON_OUTPUT_BLOCKED,
+            review_complete=review_complete,
+            incomplete_reason=incomplete_reason,
+            block_reasons=stable,
+        )
+
+    def _github_failure(
+        self,
+        exc: GitHubError,
+        *,
+        prepared: _PreparedReview | None = None,
+        not_found_is_skip: bool = True,
+    ) -> PublicationResult:
+        if isinstance(exc, GitHubAuthError):
+            return self._failure(REASON_AUTH_FAILED, prepared=prepared)
+        if isinstance(exc, GitHubRateLimitError):
+            return self._retry(REASON_RATE_LIMITED, exc.retry_after_seconds)
+        if isinstance(exc, GitHubTransientError):
+            return self._retry(REASON_UNAVAILABLE, None)
+        if isinstance(exc, GitHubNotFoundError):
+            if not_found_is_skip:
+                return self._skip(REASON_PR_NOT_FOUND)
+            return self._failure(exc.code, prepared=prepared)
+        if isinstance(exc, GitHubUnprocessableError):
+            return self._failure(REASON_UNPROCESSABLE, prepared=prepared)
+        if isinstance(exc, GitHubResponseError):
+            return self._failure(exc.code, prepared=prepared)
+        return self._failure("github_error", prepared=prepared)
+
+    def _failure(
+        self,
+        reason: str,
+        *,
+        prepared: _PreparedReview | None = None,
+    ) -> PublicationResult:
+        logger.warning("publication_failed reason=%s", reason)
+        return PublicationResult(
+            status=PublicationStatus.FAILED,
+            reason=reason,
+            error_message=reason,
+            review_complete=prepared.review_complete if prepared is not None else None,
+            incomplete_reason=prepared.incomplete_reason if prepared is not None else None,
+            redacted_count=prepared.redacted_count if prepared is not None else 0,
+            inline_count=len(prepared.findings) if prepared is not None else 0,
+            dropped_inline=prepared.dropped_inline if prepared is not None else 0,
+            summary_only=prepared is not None and not prepared.findings,
+        )
+
+    def _retry(self, reason: str, retry_after: float | None) -> PublicationResult:
+        logger.warning("publication_retry reason=%s retry_after=%s", reason, retry_after)
+        return PublicationResult(
+            status=PublicationStatus.RETRY,
+            reason=reason,
+            error_message=reason,
+            retry_after_seconds=retry_after,
+        )
+
+    def _skip(self, reason: str) -> PublicationResult:
+        logger.info("publication_skipped reason=%s", reason)
+        return PublicationResult(
+            status=PublicationStatus.SKIPPED,
+            reason=reason,
+            error_message=reason,
+        )
+
+    def _superseded(self, reason: str) -> PublicationResult:
+        logger.info("publication_superseded reason=%s", reason)
+        return PublicationResult(
+            status=PublicationStatus.SUPERSEDED,
+            reason=reason,
+            error_message=reason,
+        )
+
+    def _has_pat(self) -> bool:
+        pat = self._settings.github_pat
+        return pat is not None and bool(pat.get_secret_value().strip())
+
+    def _now(self) -> datetime:
+        value = self._clock()
+        if value.tzinfo is None:
+            return value.replace(tzinfo=UTC)
+        return value.astimezone(UTC)
+
+    @staticmethod
+    def _pr_skip_reason(pr: PullRequestInfo) -> str | None:
+        if pr.state != "open":
+            return REASON_PR_NOT_OPEN
+        if pr.merged:
+            return REASON_PR_MERGED
+        if pr.draft:
+            return REASON_PR_DRAFT
+        return None
+
+
+def _merge_reason(
+    existing: IncompleteReason | None,
+    new: IncompleteReason,
+) -> IncompleteReason:
+    candidates = [reason for reason in (existing, new) if reason is not None]
+    return min(candidates, key=INCOMPLETE_REASON_PRIORITY.index)
+
+
+def _is_sha(value: str) -> bool:
+    return len(value) == 40 and all(character in "0123456789abcdef" for character in value)
+
+
+__all__ = [
+    "LOOKBACK_BEFORE_RUN",
+    "MAX_INLINE_COMMENTS",
+    "PublicationRequest",
+    "PublicationResult",
+    "PublicationStatus",
+    "Publisher",
+]

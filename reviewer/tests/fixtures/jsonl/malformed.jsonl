@@ -1,0 +1,5 @@
+{"type":"text","timestamp":1,"sessionID":"ses_malformed","part":{"id":"prt_1","sessionID":"ses_malformed","messageID":"msg_1","type":"text","text":"ok"}}
+this is not json
+{"type":"text","part":{"id":"prt_2"}}
+{"type":"custom_event"}
+{"type":"error"}

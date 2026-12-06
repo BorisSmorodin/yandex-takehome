@@ -1,0 +1,25 @@
+{
+  "schema_version": "1.0",
+  "purpose": "review",
+  "repo": "owner/repo",
+  "pr_number": 42,
+  "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "event": "COMMENT",
+  "summary": "The change is focused. One provider error path is unhandled; the rest looks fine.",
+  "review_complete": true,
+  "incomplete_reason": null,
+  "suspected_injection": false,
+  "findings": [
+    {
+      "id": "F-1",
+      "severity": "major",
+      "path": "src/app.py",
+      "line": 3,
+      "side": "RIGHT",
+      "start_line": null,
+      "start_side": null,
+      "title": "Unhandled provider error",
+      "message": "The provider call is not wrapped: a timeout returns a 500. Handle the error and return a predictable response."
+    }
+  ]
+}
