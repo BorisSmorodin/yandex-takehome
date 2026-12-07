@@ -19,11 +19,20 @@ from app.executor import (
     ReviewExecutor,
 )
 from app.publisher import PublicationRequest, PublicationResult, PublicationStatus
+from app.review_schema import IncompleteReason
 from app.runner import RunnerRequest, RunnerResult
 from app.worker import ExecutionResult, ExecutionStatus, RunContext, RunStage
 
 from tests.helpers import structured_records
-from tests.review_helpers import HEAD_SHA, PR_NUMBER, REPO, diff_text, valid_payload, valid_response
+from tests.review_helpers import (
+    HEAD_SHA,
+    PR_NUMBER,
+    REPO,
+    diff_text,
+    valid_payload,
+    valid_response,
+    wrap_json,
+)
 
 TEST_PAT = "test-only-executor-pat-value"
 INVALID_TEXT = "INVALID-CANARY no review block here"
@@ -49,6 +58,8 @@ def _context(
     transient_attempts: int = 0,
     deadline: datetime | None = None,
     started_at: datetime | None = None,
+    review_language: str = "en",
+    partial_review_reason: str | None = None,
 ) -> RunContext:
     run_dir = tmp_path / "run"
     paths = RunPaths(
@@ -76,6 +87,8 @@ def _context(
         repair_attempts=repair_attempts,
         transient_attempts=transient_attempts,
         review_id=None,
+        review_language=review_language,
+        partial_review_reason=partial_review_reason,
     )
 
 
@@ -779,3 +792,138 @@ def test_publishing_stage_is_not_reported_before_deadline_failure(tmp_path: Path
     assert publisher.requests == []
     # Validating is reported, but publication never starts.
     assert reporter.stages == [RunStage.VALIDATING]
+
+
+# --- AC-12: deterministic partial review when the diff is over the cap ------
+
+
+def test_diff_too_large_publishes_partial_review_without_running_b(tmp_path: Path) -> None:
+    """AC-12: over-cap diff -> partial review, B never runs, run published."""
+    settings = _settings(tmp_path)
+    runner = ScriptedRunner([])  # B must not be called at all
+    publisher = ScriptedPublisher(
+        [
+            _published(
+                review_complete=False,
+                incomplete_reason=IncompleteReason.DIFF_TOO_LARGE,
+                inline_count=0,
+                summary_only=True,
+            )
+        ]
+    )
+    context = _context(tmp_path, partial_review_reason="diff_too_large")
+
+    result = _run(_executor(settings, runner, publisher, tmp_path=tmp_path).execute(context))
+
+    assert result.status is ExecutionStatus.PUBLISHED
+    assert result.review_complete is False
+    assert result.incomplete_reason == "diff_too_large"
+    assert result.review_id == 777
+    assert runner.requests == []  # B skipped
+    assert len(publisher.requests) == 1
+
+    request = publisher.requests[0]
+    assert request.review.review_complete is False
+    assert request.review.incomplete_reason is IncompleteReason.DIFF_TOO_LARGE
+    # No findings are invented: summary-only, neutral text about the size limit.
+    assert request.review.findings == ()
+    assert request.head_sha == HEAD_SHA
+    summary = request.review.summary.lower()
+    assert "not reviewed" in summary
+    assert "larger than the analysis limit" in summary
+    # The neutral summary never claims the code was inspected and found clean.
+    assert "no issues" not in summary
+    assert "src/app.py" not in request.review.summary
+
+
+def test_diff_too_large_partial_review_uses_resolved_language(tmp_path: Path) -> None:
+    """The deterministic summary follows the resolved review language (D-130)."""
+    settings = _settings(tmp_path)
+    runner = ScriptedRunner([])
+    publisher = ScriptedPublisher(
+        [
+            _published(
+                review_complete=False,
+                incomplete_reason=IncompleteReason.DIFF_TOO_LARGE,
+                inline_count=0,
+                summary_only=True,
+            )
+        ]
+    )
+    context = _context(
+        tmp_path,
+        review_language="ru",
+        partial_review_reason="diff_too_large",
+    )
+
+    result = _run(_executor(settings, runner, publisher, tmp_path=tmp_path).execute(context))
+
+    assert result.status is ExecutionStatus.PUBLISHED
+    summary = publisher.requests[0].review.summary
+    assert "не проверено" in summary
+    assert "не анализировался" in summary
+
+
+def test_diff_too_large_without_publisher_fails_closed(tmp_path: Path) -> None:
+    """A diff-too-large run with no publisher is still a fail-closed error."""
+    settings = _settings(tmp_path)
+    runner = ScriptedRunner([])
+    context = _context(tmp_path, partial_review_reason="diff_too_large")
+
+    executor = ReviewExecutor(settings, runner, None, artifact_dir=tmp_path / "artifacts")
+    result = _run(executor.execute(context))
+
+    assert result.status is ExecutionStatus.FAILED
+    assert result.reason == REASON_PUBLISHER_MISSING
+    assert result.review_complete is False
+    assert result.incomplete_reason == "diff_too_large"
+    assert runner.requests == []
+
+
+def test_normal_diff_still_runs_b_and_has_no_partial_review(tmp_path: Path) -> None:
+    """Regression: a normal diff still goes through B and validation."""
+    settings = _settings(tmp_path)
+    runner = ScriptedRunner([_runner_ok(valid_response())])
+    publisher = ScriptedPublisher([_published()])
+    context = _context(tmp_path)  # partial_review_reason is None
+
+    result = _run(_executor(settings, runner, publisher, tmp_path=tmp_path).execute(context))
+
+    assert result.status is ExecutionStatus.PUBLISHED
+    assert len(runner.requests) == 1
+    assert result.review_complete is True
+    assert publisher.requests[0].review.findings != ()
+
+
+def test_b_signal_diff_too_large_is_published_end_to_end(tmp_path: Path) -> None:
+    """AC-12 (B signal) through the real executor: published, no repair loop."""
+    settings = _settings(tmp_path)
+
+    partial = valid_payload()
+    partial["review_complete"] = False
+    partial["incomplete_reason"] = "diff_too_large"
+    partial["findings"] = []
+    partial["summary"] = "The diff exceeds the analysis budget; the review is partial."
+    text = wrap_json(json.dumps(partial))
+
+    runner = ScriptedRunner([_runner_ok(text)])
+    publisher = ScriptedPublisher(
+        [
+            _published(
+                review_complete=False,
+                incomplete_reason=IncompleteReason.DIFF_TOO_LARGE,
+                inline_count=0,
+                summary_only=True,
+            )
+        ]
+    )
+    context = _context(tmp_path)
+
+    result = _run(_executor(settings, runner, publisher, tmp_path=tmp_path).execute(context))
+
+    assert result.status is ExecutionStatus.PUBLISHED
+    assert result.review_complete is False
+    assert result.incomplete_reason == "diff_too_large"
+    assert len(runner.requests) == 1  # one B run, no repair
+    assert len(publisher.requests) == 1
+    assert publisher.requests[0].review.summary == partial["summary"]

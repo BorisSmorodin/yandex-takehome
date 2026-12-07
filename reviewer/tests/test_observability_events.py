@@ -162,6 +162,8 @@ def test_executor_emits_canonical_events_with_run_fields(
     assert started["trigger"] == "dry_run"
     assert started["app_version"]
     assert started["spec_version"]
+    assert started["model"] == settings.opencode_model
+    assert started["provider_name"] == settings.provider_name
 
     validated = next(r for r in json_records if r["event"] == "json_validated")
     assert validated["validation_ms"] is not None
@@ -645,7 +647,7 @@ def test_executor_failed_log_carries_sanitized_error_message(
         {
             "ALLOWLIST_REPOS": REPO,
             "RUN_ROOT": str(tmp_path / "runs"),
-            "ALFAGEN_API_KEY": provider_key,
+            "PROVIDER_API_KEY": provider_key,
         }
     )
 
@@ -731,7 +733,7 @@ def test_worker_terminal_log_scrubs_provider_key_from_error_message(
 
     provider_key = "test-only-provider-key-in-error-321"
     database_url = postgres_database()
-    settings = worker_settings(database_url, tmp_path, ALFAGEN_API_KEY=provider_key)
+    settings = worker_settings(database_url, tmp_path, PROVIDER_API_KEY=provider_key)
     executor = FixedExecutor(
         ExecutionResult(
             status=ExecutionStatus.FAILED,
@@ -804,7 +806,7 @@ def test_executor_publication_failed_scrubs_provider_key_in_error_field(
         {
             "ALLOWLIST_REPOS": REPO,
             "RUN_ROOT": str(tmp_path / "runs"),
-            "ALFAGEN_API_KEY": provider_key,
+            "PROVIDER_API_KEY": provider_key,
         }
     )
     executor = ReviewExecutor(

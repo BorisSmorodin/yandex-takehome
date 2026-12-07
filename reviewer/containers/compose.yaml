@@ -7,9 +7,9 @@ name: reviewer
 #
 # B (containers/Dockerfile.b) is intentionally NOT a Compose service. The C
 # worker starts one ephemeral B container per run via the Docker API with
-# read-only repo/input/config mounts, a tmpfs /tmp and only the `internal`
-# `reviewer-provider` network (no egress gateway; provider via sidecar/proxy).
-# See containers/README.md (T-5/T-6/T-9/T-18, D-157).
+# read-only repo/input/config mounts, a tmpfs /tmp and only the dedicated
+# `reviewer-provider` bridge network (no C control-network access; egress is not
+# restricted, D-162). See containers/README.md (T-5/T-6/T-9/T-18, D-162).
 
 x-app-image: &app-image
   build:
@@ -91,9 +91,13 @@ x-worker-environment: &worker-environment
   OPENCODE_VERSION: "${OPENCODE_VERSION:-2.4.2}"
   OPENCODE_IMAGE: "${OPENCODE_IMAGE:-reviewer-b:2.4.2}"
   OPENCODE_CONFIG_DIR: "/opt/reviewer/config"
-  OPENCODE_MODEL: "${OPENCODE_MODEL:-alfagen/VIP-EVC-DeepSeek-V4.1-Flash}"
-  ALFAGEN_BASE_URL: "${ALFAGEN_BASE_URL:-}"
-  ALFAGEN_API_KEY: "${ALFAGEN_API_KEY:-}"
+  # Provider abstraction (D-163). Any OpenAI-compatible endpoint: switch by
+  # base URL + key + model. The worker injects these into the ephemeral B
+  # container; OPENCODE_MODEL is derived in code from PROVIDER_NAME/PROVIDER_MODEL.
+  PROVIDER_NAME: "${PROVIDER_NAME:-alfagen}"
+  PROVIDER_BASE_URL: "${PROVIDER_BASE_URL:-}"
+  PROVIDER_API_KEY: "${PROVIDER_API_KEY:-}"
+  PROVIDER_MODEL: "${PROVIDER_MODEL:-VIP-EVC-DeepSeek-V4.1-Flash}"
   B_PROVIDER_NETWORK: "${B_PROVIDER_NETWORK:-reviewer-provider}"
   B_CPU_LIMIT: "${B_CPU_LIMIT:-2}"
   B_MEMORY_LIMIT: "${B_MEMORY_LIMIT:-2g}"

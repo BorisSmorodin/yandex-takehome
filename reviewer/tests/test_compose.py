@@ -127,7 +127,7 @@ def test_app_is_hardened_and_has_no_docker_socket() -> None:
     assert "RUN_ROOT" not in environment
     assert "RUN_ROOT_HOST_PATH" not in environment
     assert "REVIEWER_CONFIG_HOST_PATH" not in environment
-    assert "ALFAGEN_API_KEY" not in environment
+    assert "PROVIDER_API_KEY" not in environment
 
 
 def test_worker_is_wired_with_docker_socket_and_b_only_environment() -> None:
@@ -154,8 +154,8 @@ def test_worker_is_wired_with_docker_socket_and_b_only_environment() -> None:
     assert not any(volume.startswith("runs:") for volume in volumes)
 
     environment = worker["environment"]
-    assert environment["ALFAGEN_API_KEY"] == "${ALFAGEN_API_KEY:-}"
-    assert "ALFAGEN_BASE_URL" in environment
+    assert environment["PROVIDER_API_KEY"] == "${PROVIDER_API_KEY:-}"
+    assert "PROVIDER_BASE_URL" in environment
     assert "DATABASE_URL" in environment
     assert "GITHUB_PAT" in environment
     assert environment["GITHUB_WEBHOOK_SECRET"] == ""
@@ -167,7 +167,7 @@ def test_worker_is_wired_with_docker_socket_and_b_only_environment() -> None:
     assert environment["REVIEWER_CONFIG_HOST_PATH"] == "${REVIEWER_CONFIG_HOST_PATH:-${PWD}/agent}"
     assert environment["B_CA_CERT_HOST_PATH"] == "${B_CA_CERT_HOST_PATH:-}"
     assert environment["SWEEPER_INTERVAL_SECONDS"] == "${SWEEPER_INTERVAL_SECONDS:-300}"
-    assert "ALFAGEN_API_KEY" not in app["environment"]
+    assert "PROVIDER_API_KEY" not in app["environment"]
     assert "SWEEPER_INTERVAL_SECONDS" not in app["environment"]
 
     healthcheck = " ".join(worker["healthcheck"]["test"])
@@ -211,15 +211,15 @@ def test_poller_is_least_privilege_and_has_no_b_environment() -> None:
     assert "ALLOWLIST_REPOS" in environment
     assert not any(key.startswith("OPENCODE_") for key in environment)
     assert not any(key.startswith("B_") for key in environment)
-    assert "ALFAGEN_API_KEY" not in environment
+    assert "PROVIDER_API_KEY" not in environment
     assert "RUN_ROOT" not in environment
     assert "RUN_ROOT_HOST_PATH" not in environment
     assert "REVIEWER_CONFIG_HOST_PATH" not in environment
     # Worker still owns B and the socket; the poller must not inherit them.
     assert any("/var/run/docker.sock" in volume for volume in worker["volumes"])
-    assert "ALFAGEN_API_KEY" in worker["environment"]
+    assert "PROVIDER_API_KEY" in worker["environment"]
     assert "docker.sock" not in json.dumps(poller)
-    assert "ALFAGEN_API_KEY" not in app["environment"]
+    assert "PROVIDER_API_KEY" not in app["environment"]
 
 
 def test_worker_and_poller_start_via_package_entrypoints() -> None:

@@ -30,7 +30,6 @@ __all__ = [
     "DockerClientError",
     "DockerContainer",
     "DockerImageMissingError",
-    "DockerNetworkConfigError",
     "DockerSdkClient",
     "RunContainerGc",
     "RunContainerRef",
@@ -48,17 +47,6 @@ class DockerClientError(Exception):
 
 class DockerImageMissingError(DockerClientError):
     """The configured B image is not present locally; never pull implicitly."""
-
-
-class DockerNetworkConfigError(DockerClientError):
-    """The B provider network exists or was created without ``internal``.
-
-    An ``internal`` Docker network has no gateway to the host/Internet, so B can
-    only reach peers on the same network (the provider sidecar/proxy). A plain
-    bridge would give B unbounded egress (spec §10.1/§11.2: egress only to the
-    provider). This is a configuration error, never something to retry: the run
-    must fail closed rather than silently use an unsafe network.
-    """
 
 
 @dataclass(frozen=True)
@@ -203,19 +191,6 @@ def _container_running(attrs: object) -> bool:
     return isinstance(state, Mapping) and state.get("Running") is True
 
 
-def _network_is_internal(network: object) -> bool:
-    """Read the daemon-reported ``Internal`` flag from an SDK network object.
-
-    docker-py exposes the inspect payload on ``network.attrs``; the flag lives
-    at ``attrs["Internal"]``. A missing/absent/invalid value counts as *not*
-    internal, so an unknown network is treated as unsafe (fail closed).
-    """
-    attrs = getattr(network, "attrs", None)
-    if not isinstance(attrs, Mapping):
-        return False
-    return attrs.get("Internal") is True
-
-
 def _parse_created(value: object) -> datetime | None:
     """Parse a Docker ``Created`` timestamp; ``None`` when absent/unparseable."""
     if not isinstance(value, str) or not value.strip():
@@ -350,48 +325,41 @@ class DockerSdkClient:
         return True
 
     def ensure_network(self, name: str) -> None:
-        """Create the provider network as ``internal`` or verify it already is.
+        """Create or accept the dedicated provider bridge network.
 
-        B must have egress only to the provider (spec §10.1/§11.2, AC-19). An
-        ``internal`` Docker network has no NAT gateway to the host/Internet, so a
-        plain bridge would be a silent egress leak. This method:
+        D-162 replaced the ``internal`` egress restriction with an explicit,
+        documented residual risk: B has no network tools (deny-all permissions)
+        and its only outbound client is OpenCode to the provider URL, so a
+        restricted gateway per provider was judged overkill. What still holds:
 
-        * returns quietly when the network already exists **and** its actual
-          ``Internal`` flag is ``true`` (the daemon is the source of truth; we
-          do not trust the name);
-        * raises :class:`DockerNetworkConfigError` when the network exists with
-          ``Internal=false`` — an unsafe network must never be used silently;
-        * creates the network with ``internal=True`` when missing and then
-          re-reads it to confirm ``Internal`` is actually ``true`` (fail closed
-          if the daemon did not honour it).
+        * the network is a dedicated bridge, never the Docker default ``bridge``,
+          ``host`` or ``none`` and never a Compose ``*_default`` network (those
+          are rejected by ``B_PROVIDER_NETWORK`` validation in settings);
+        * the network exists (created with ``check_duplicate`` when missing) and
+          B is attached only to it, so B cannot reach the C control network.
+
+        The daemon is still the source of truth: a race on create re-reads the
+        network, and an unexpected daemon failure surfaces as
+        :class:`DockerClientError`.
         """
         existing = self._get_network(name)
         if existing is not None:
-            self._require_internal(existing, name)
             return
         try:
             self._client.networks.create(
                 name,
                 driver="bridge",
-                internal=True,
                 check_duplicate=True,
             )
         except DockerAPIError as exc:
             # A concurrent deployment may have created it between get/create.
-            # Re-read it and still require ``internal``.
-            raced = self._get_network(name)
-            if raced is None:
+            if self._get_network(name) is None:
                 raise DockerClientError(_message(exc)) from exc
-            self._require_internal(raced, name)
             return
         except DockerException as exc:
             raise DockerClientError(_message(exc)) from exc
-        created = self._get_network(name)
-        if created is None:  # pragma: no cover - created just above
-            raise DockerNetworkConfigError(
-                f"B provider network {name!r} was not found after creation"
-            )
-        self._require_internal(created, name)
+        if self._get_network(name) is None:
+            raise DockerClientError(f"B provider network {name!r} was not found after creation")
 
     def _get_network(self, name: str) -> object | None:
         """Return the SDK network object, or ``None`` when it does not exist."""
@@ -402,15 +370,6 @@ class DockerSdkClient:
         except DockerException as exc:
             raise DockerClientError(_message(exc)) from exc
         return network
-
-    @staticmethod
-    def _require_internal(network: object, name: str) -> None:
-        """Fail closed unless the network's actual ``Internal`` flag is true."""
-        if not _network_is_internal(network):
-            raise DockerNetworkConfigError(
-                f"B provider network {name!r} exists but is not internal; refusing "
-                "to run B with unbounded egress (spec §11.2)"
-            )
 
     def remove_run_containers(self, run_id: UUID) -> int:
         containers = self._list_sdk_containers(f"{RUN_CONTAINER_LABEL}={run_id}")

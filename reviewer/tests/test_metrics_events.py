@@ -623,8 +623,8 @@ def test_runner_observes_opencode_duration(tmp_path: Path) -> None:
             "RUN_ROOT": str(tmp_path / "runs"),
             "OPENCODE_CONFIG_DIR": str(config_dir),
             "OPENCODE_IMAGE": "reviewer-b:2.4.2",
-            "ALFAGEN_BASE_URL": "https://alfagen.example.invalid/v1",
-            "ALFAGEN_API_KEY": "test-only-provider-key",
+            "PROVIDER_BASE_URL": "https://alfagen.example.invalid/v1",
+            "PROVIDER_API_KEY": "test-only-provider-key",
             "B_TIMEOUT_SECONDS": "5",
             "RUN_TIMEOUT_SECONDS": "10",
         }
@@ -662,8 +662,8 @@ def test_runner_observes_positive_duration_with_a_slow_clock(tmp_path: Path) -> 
             "RUN_ROOT": str(tmp_path / "runs"),
             "OPENCODE_CONFIG_DIR": str(_make_config(tmp_path)),
             "OPENCODE_IMAGE": "reviewer-b:2.4.2",
-            "ALFAGEN_BASE_URL": "https://alfagen.example.invalid/v1",
-            "ALFAGEN_API_KEY": "test-only-provider-key",
+            "PROVIDER_BASE_URL": "https://alfagen.example.invalid/v1",
+            "PROVIDER_API_KEY": "test-only-provider-key",
             "B_TIMEOUT_SECONDS": "5",
             "RUN_TIMEOUT_SECONDS": "10",
         }

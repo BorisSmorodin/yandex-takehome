@@ -14,7 +14,7 @@ SECRET_ENV_NAMES = {
     "GITHUB_PAT",
     "GITHUB_WEBHOOK_SECRET",
     "DATABASE_URL",
-    "ALFAGEN_API_KEY",
+    "PROVIDER_API_KEY",
 }
 EXCLUDED_DIRS = {".venv", "__pycache__", ".mypy_cache", ".pytest_cache", ".ruff_cache"}
 TEXT_SUFFIXES = {

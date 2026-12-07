@@ -4,23 +4,26 @@
   // OpenCode 2.4.2 is pinned by containers/Dockerfile.b. This product config
   // is mounted read-only at /opt/reviewer/config inside B.
   //
-  // The provider endpoint and credential come only from the B environment:
-  //   ALFAGEN_BASE_URL, ALFAGEN_API_KEY
-  // No real URL, token or key is stored in this repository.
-  "model": "alfagen/VIP-EVC-DeepSeek-V4.1-Flash",
+  // Provider abstraction (D-163): any OpenAI-compatible endpoint works. The
+  // provider name, model, base URL and key come only from the B environment:
+  //   PROVIDER_NAME, PROVIDER_MODEL, PROVIDER_BASE_URL, PROVIDER_API_KEY
+  // OpenCode 2.4.2 substitutes {env:...} in ``model``, in the ``providers``
+  // key and in the ``models`` key, so a provider switch needs no file edit and
+  // no generated config. No real URL, token or key is stored in the repo.
+  "model": "{env:PROVIDER_NAME}/{env:PROVIDER_MODEL}",
   "default_agent": "review-orchestrator",
 
   "providers": {
-    "alfagen": {
-      "name": "AlfaGen",
-      "env": ["ALFAGEN_API_KEY"],
+    "{env:PROVIDER_NAME}": {
+      "name": "OpenAI-compatible provider",
+      "env": ["PROVIDER_API_KEY"],
       "package": "@opencode/ai/providers/openai-compatible",
       "settings": {
-        "baseURL": "{env:ALFAGEN_BASE_URL}"
+        "baseURL": "{env:PROVIDER_BASE_URL}"
       },
       "models": {
-        "VIP-EVC-DeepSeek-V4.1-Flash": {
-          "name": "VIP-EVC-DeepSeek-V4.1-Flash",
+        "{env:PROVIDER_MODEL}": {
+          "name": "{env:PROVIDER_MODEL}",
           "capabilities": {
             "tools": true,
             "input": ["text"],
@@ -38,13 +41,14 @@
     }
   },
 
-  // Hard policy: the product provider is the only usable provider, so
-  // OpenCode cannot fall back to another provider or model. MCP servers,
-  // plugins, web search and every skill except the product skill are denied
-  // before a model call can use them.
+  // Hard policy: the configured provider is the only usable provider
+  // (``{env:PROVIDER_NAME}`` resolves to the concrete provider), so OpenCode
+  // cannot fall back to another provider or model. MCP servers, plugins, web
+  // search and every skill except the product skill are denied before a model
+  // call can use them.
   "policies": [
     { "action": "provider.use", "resource": "*", "effect": "deny" },
-    { "action": "provider.use", "resource": "alfagen", "effect": "allow" },
+    { "action": "provider.use", "resource": "{env:PROVIDER_NAME}", "effect": "allow" },
     { "action": "mcp.use", "resource": "*", "effect": "deny" },
     { "action": "plugin.use", "resource": "*", "effect": "deny" },
     { "action": "websearch.use", "resource": "*", "effect": "deny" },

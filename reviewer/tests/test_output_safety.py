@@ -19,7 +19,7 @@ def _settings(**overrides: str) -> Settings:
     return load_settings(
         {
             "GITHUB_PAT": CONFIGURED_PAT,
-            "ALFAGEN_API_KEY": PROVIDER_KEY,
+            "PROVIDER_API_KEY": PROVIDER_KEY,
             **overrides,
         }
     )

@@ -122,6 +122,8 @@ def test_unknown_fields_are_dropped() -> None:
 def test_fields_are_allowlisted() -> None:
     # A regression that lets arbitrary fields through would break spec §12.1.
     assert "event" in LOGGABLE_FIELDS
+    assert "model" in LOGGABLE_FIELDS
+    assert "provider_name" in LOGGABLE_FIELDS
     assert "diff" not in LOGGABLE_FIELDS
     assert "body" not in LOGGABLE_FIELDS
     assert "summary" not in LOGGABLE_FIELDS

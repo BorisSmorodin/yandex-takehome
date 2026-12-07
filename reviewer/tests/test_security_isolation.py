@@ -1,12 +1,14 @@
-"""Security isolation suite: B egress, PAT isolation and write-attempt (T-18).
+"""Security isolation suite: B network reachability, PAT isolation, write-attempt.
 
-AC-19 (B has no shell/edit/network beyond the provider) and the spec §11.5/§14
-secret contract are proven here through the real container spec the runner hands
-to Docker, plus a host-layer write-attempt check. The provider-network creation
-contract (``internal=True``, no egress gateway, fail closed on a non-internal
-network) is covered in ``tests/test_docker_client.py``. A real Docker route
-probe is ``@pytest.mark.manual``: it runs when a daemon is present and skips for
-that exact reason otherwise — never claimed as always-on coverage.
+AC-19 (B has no shell/edit and no path to the C control network) and the spec
+§11.5/§14 secret contract are proven here through the real container spec the
+runner hands to Docker, plus a host-layer write-attempt check. D-162 removed the
+``internal`` egress restriction: B is attached to a dedicated bridge, not the
+Docker default or a Compose control network. The network creation contract (a
+plain dedicated bridge is enough) is covered in ``tests/test_docker_client.py``.
+A real Docker network probe is ``@pytest.mark.manual``: it runs when a daemon is
+present and skips for that exact reason otherwise — never claimed as always-on
+coverage.
 """
 
 from __future__ import annotations
@@ -25,7 +27,7 @@ from uuid import UUID, uuid4
 import pytest
 from app.checkout import CheckoutManager, RunPaths
 from app.config import Settings, load_settings
-from app.docker_client import ContainerSpec, DockerClientError
+from app.docker_client import ContainerSpec
 from app.executor import ReviewExecutor
 from app.github import PullRequestInfo
 from app.runner import OpenCodeRunner, RunnerRequest
@@ -77,8 +79,8 @@ def _settings(tmp_path: Path, **overrides: str) -> Settings:
         "RUN_ROOT": str(tmp_path / "runs"),
         "OPENCODE_CONFIG_DIR": str(_config_dir(tmp_path)),
         "OPENCODE_IMAGE": "reviewer-b:2.4.2",
-        "ALFAGEN_BASE_URL": BASE_URL,
-        "ALFAGEN_API_KEY": API_KEY,
+        "PROVIDER_BASE_URL": BASE_URL,
+        "PROVIDER_API_KEY": API_KEY,
         "GITHUB_PAT": PAT,
         "GITHUB_WEBHOOK_SECRET": WEBHOOK_SECRET,
         "DATABASE_URL": DB_URL,
@@ -135,7 +137,12 @@ def test_b_environment_has_only_the_provider_contract(tmp_path: Path) -> None:
 
     spec, _ = _run_spec(settings, request)
 
-    assert set(spec.environment) == {"ALFAGEN_BASE_URL", "ALFAGEN_API_KEY"}
+    assert set(spec.environment) == {
+        "PROVIDER_NAME",
+        "PROVIDER_MODEL",
+        "PROVIDER_BASE_URL",
+        "PROVIDER_API_KEY",
+    }
 
 
 def test_b_environment_contains_no_github_db_or_webhook_secret(tmp_path: Path) -> None:
@@ -162,8 +169,10 @@ def test_ca_variant_adds_only_tls_vars_never_a_secret(tmp_path: Path) -> None:
     spec, _ = _run_spec(settings, request)
 
     assert set(spec.environment) == {
-        "ALFAGEN_BASE_URL",
-        "ALFAGEN_API_KEY",
+        "PROVIDER_NAME",
+        "PROVIDER_MODEL",
+        "PROVIDER_BASE_URL",
+        "PROVIDER_API_KEY",
         "NODE_EXTRA_CA_CERTS",
         "SSL_CERT_FILE",
     }
@@ -241,8 +250,8 @@ def test_provider_network_rejects_default_or_host_networks(network: str) -> None
     with pytest.raises(ValueError, match="dedicated provider network"):
         load_settings(
             {
-                "ALFAGEN_BASE_URL": BASE_URL,
-                "ALFAGEN_API_KEY": API_KEY,
+                "PROVIDER_BASE_URL": BASE_URL,
+                "PROVIDER_API_KEY": API_KEY,
                 "B_PROVIDER_NETWORK": network,
             }
         )
@@ -302,86 +311,74 @@ def _docker(*args: str, timeout: int = 60) -> subprocess.CompletedProcess[str]:
 
 
 @pytest.mark.manual
-def test_live_provider_network_is_internal_and_has_no_default_route() -> None:
-    """Live egress probe (manual): real Docker route check, not a placeholder.
+def test_live_provider_network_is_a_dedicated_bridge() -> None:
+    """Live network probe (manual): the D-162 network model, not a placeholder.
 
-    When a Docker daemon is available this **actually** checks the egress
-    control:
+    When a Docker daemon is available this **actually** checks:
 
     * the production path ``DockerSdkClient.ensure_network`` creates the network
-      and the daemon reports ``Internal == true`` with driver ``bridge``;
-    * a container attached to that network has **no default route** in
-      ``/proc/net/route`` (destination ``00000000``), i.e. no path to the
-      Internet.
+      and the daemon reports driver ``bridge`` (egress is no longer blocked);
+    * a container attached only to that network has exactly that one network in
+      ``docker inspect`` — the C control network (and therefore PostgreSQL/API)
+      is **not** reachable, because it is not attached.
 
-    Note: an ``internal`` network still has a gateway in its IPAM config (the
-    bridge address); what blocks egress is the *absence of a default route*, so
-    this probe asserts the route table, **not** "no gateway" (an earlier version
-    wrongly asserted an empty gateway list).
+    D-162 deliberately accepts the residual risk that a compromised B runtime
+    with a network client could reach the Internet; B has no shell/network
+    tools (deny-all permissions) and the only outbound client is OpenCode to the
+    provider URL from env. This probe asserts the documented model, not an
+    egress-window guarantee that no longer exists.
 
-    If the daemon's default address pool is exhausted, the probe provisions an
-    equivalent ``--internal`` network with an explicit subnet (the property under
-    test — ``internal`` ⇒ no default route — is identical) so the live check
-    still runs; only a genuinely unusable daemon/no image yields a skip with
-    that exact reason. It is opt-in (``pytest -m manual``; deselected from the
-    default run); a skip is a manual check left to an operator host, never
-    counted as always-on coverage — the structural + unit checks above and in
-    ``test_docker_client.py`` cover the spec deterministically.
+    Opt-in (``pytest -m manual``; deselected from the default run). A skip is a
+    manual check left to an operator host, never counted as always-on coverage.
     """
     if not _docker_ready():
-        pytest.skip("reason: requires Docker daemon (live egress probe)")
+        pytest.skip("reason: requires Docker daemon (live network probe)")
 
-    if not _any_route_probe_image():
-        pytest.skip("reason: no image available to read /proc/net/route")
+    probe_image = _any_route_probe_image()
 
     from app.docker_client import DockerSdkClient
 
     network = f"reviewer-provider-t18-{uuid4().hex[:12]}"
-
-    def _ensure_via_production() -> bool:
-        adapter = DockerSdkClient()
-        try:
-            adapter.ensure_network(network)
-            return True
-        except DockerClientError:
-            return False
-        finally:
-            adapter.close()
-
-    created = _ensure_via_production()
-    if not created:
-        # The production path failed (typically an exhausted default address
-        # pool). Provision an equivalent internal network with an explicit
-        # subnet so the route check still runs live; the invariant under test
-        # (internal ⇒ no default route) is the same.
-        fallback = _docker(
-            "network",
-            "create",
-            "--internal",
-            "--subnet",
-            f"10.249.{uuid4().int % 200 + 20}.0/24",
-            network,
-        )
-        if fallback.returncode != 0:
-            pytest.skip(f"reason: daemon cannot provision the probe network: {fallback.stderr}")
+    adapter = DockerSdkClient()
+    try:
+        adapter.ensure_network(network)
+    finally:
+        adapter.close()
 
     try:
         inspected = _docker("network", "inspect", network)
         assert inspected.returncode == 0, inspected.stderr
         payload = json.loads(inspected.stdout)[0]
-        assert payload["Internal"] is True, payload
         assert payload["Driver"] == "bridge", payload
+        # D-162: egress is not restricted; the daemon flag may be false.
+        assert payload["Name"] == network, payload
 
-        # The trustworthy egress signal is the container route table: an
-        # internal network has no default route (00000000). This is what a
-        # plain/non-internal network would violate.
-        route = _run_route_probe(network)
-        assert route is not None  # guarded by _any_route_probe_image above
-        assert route.returncode == 0, route.stderr
-        default_routes = [
-            line for line in route.stdout.splitlines()[1:] if line.split()[1] == "00000000"
-        ]
-        assert default_routes == [], f"container has a default route: {default_routes}"
+        if probe_image is None:
+            pytest.skip("reason: no image available to inspect a container network set")
+
+        run = _docker(
+            "run",
+            "-d",
+            "--rm",
+            "--network",
+            network,
+            "--entrypoint",
+            "sh",
+            next(image for image in _route_probe_images() if _image_present(image)),
+            "-c",
+            "sleep 30",
+        )
+        assert run.returncode == 0, run.stderr
+        container_id = run.stdout.strip()
+        try:
+            live = _docker(
+                "inspect", "--format", "{{json .NetworkSettings.Networks}}", container_id
+            )
+            assert live.returncode == 0, live.stderr
+            attached = json.loads(live.stdout)
+            assert list(attached) == [network], attached
+        finally:
+            _docker("rm", "-f", container_id)
     finally:
         _docker("network", "rm", network)
 

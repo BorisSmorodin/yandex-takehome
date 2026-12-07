@@ -28,6 +28,11 @@ _DOCKER_SIZE_RE = re.compile(r"^[1-9][0-9]*[kmg]b?$")
 _DOCKER_NETWORK_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 _OPENCODE_VERSION_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
 _IMAGE_DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
+# Provider identifiers are interpolated into the OpenCode model reference
+# (``{provider}/{model}``) and into the ``providers``/``models`` config keys.
+# Keep them to plain identifiers: no ``/``, braces, whitespace or JSON syntax.
+_PROVIDER_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
+_PROVIDER_MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]*$")
 # A provider bridge must never be the Docker default bridge or a Compose
 # control-network name: B has no business reaching C/PostgreSQL.
 _FORBIDDEN_PROVIDER_NETWORKS = frozenset({"bridge", "host", "none"})
@@ -144,10 +149,16 @@ class Settings(BaseSettings):
     # bind-mounted into it (compose.ca.yaml). Empty means "same as
     # B_CA_CERT_HOST_PATH" for local non-Compose runs where both are identical.
     b_ca_cert_container_path: Path | None = None
-    opencode_model: str = "alfagen/VIP-EVC-DeepSeek-V4.1-Flash"
-    alfagen_base_url: str | None = None
-    alfagen_api_key: SecretStr | None = None
-    # Dedicated bridge network with provider egress only; never the control network.
+    # Provider abstraction (D-163). Any OpenAI-compatible endpoint works: a
+    # provider switch is the base URL, the key and the model name. The provider
+    # name is the OpenCode ``providers`` key and the first half of the
+    # ``provider/model`` reference, so it must stay a plain identifier.
+    provider_name: str = "alfagen"
+    provider_base_url: str | None = None
+    provider_api_key: SecretStr | None = None
+    provider_model: str = "VIP-EVC-DeepSeek-V4.1-Flash"
+    # Dedicated bridge network for B; egress is not restricted (D-162), but the
+    # network must never be the Docker default or a Compose control network.
     b_provider_network: str = "reviewer-provider"
     b_cpu_limit: float = Field(default=2.0, gt=0)
     b_memory_limit: str = "2g"
@@ -171,8 +182,8 @@ class Settings(BaseSettings):
         "github_webhook_secret",
         "database_url",
         "sqlite_path",
-        "alfagen_base_url",
-        "alfagen_api_key",
+        "provider_base_url",
+        "provider_api_key",
         "run_root_host_path",
         "reviewer_config_host_path",
         "b_ca_cert_host_path",
@@ -263,12 +274,22 @@ class Settings(BaseSettings):
             raise ValueError("OPENCODE_VERSION must be a pinned semantic version")
         return normalized
 
-    @field_validator("opencode_model")
+    @field_validator("provider_name")
     @classmethod
-    def _validate_opencode_model(cls, value: str) -> str:
+    def _validate_provider_name(cls, value: str) -> str:
         normalized = value.strip()
-        if not normalized:
-            raise ValueError("OPENCODE_MODEL must not be empty")
+        if _PROVIDER_NAME_RE.fullmatch(normalized) is None:
+            raise ValueError(
+                "PROVIDER_NAME must be a plain identifier (letters, digits, '_' or '-')"
+            )
+        return normalized
+
+    @field_validator("provider_model")
+    @classmethod
+    def _validate_provider_model(cls, value: str) -> str:
+        normalized = value.strip()
+        if _PROVIDER_MODEL_RE.fullmatch(normalized) is None:
+            raise ValueError("PROVIDER_MODEL must be a plain model name (letters, digits, '._:-')")
         return normalized
 
     @field_validator("opencode_image")
@@ -292,15 +313,15 @@ class Settings(BaseSettings):
             raise ValueError("OPENCODE_IMAGE must use a pinned tag or digest")
         return normalized
 
-    @field_validator("alfagen_base_url")
+    @field_validator("provider_base_url")
     @classmethod
-    def _validate_alfagen_base_url(cls, value: str | None) -> str | None:
+    def _validate_provider_base_url(cls, value: str | None) -> str | None:
         if value is None:
             return None
         normalized = value.strip().rstrip("/")
         parsed = urlparse(normalized)
         if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-            raise ValueError("ALFAGEN_BASE_URL must be an absolute http(s) URL")
+            raise ValueError("PROVIDER_BASE_URL must be an absolute http(s) URL")
         return normalized
 
     @field_validator("b_provider_network")
@@ -362,6 +383,31 @@ class Settings(BaseSettings):
             else self.b_ca_cert_host_path
         )
         return value.expanduser() if value is not None else None
+
+    @property
+    def opencode_model(self) -> str:
+        """OpenCode model reference ``{provider}/{model}`` (D-163).
+
+        Derived from ``PROVIDER_NAME``/``PROVIDER_MODEL`` so a provider switch
+        does not require a separate ``OPENCODE_MODEL`` value drifting out of
+        sync with the provider block in ``agent/opencode.jsonc``.
+        """
+        return f"{self.provider_name}/{self.provider_model}"
+
+    @property
+    def provider_configured(self) -> bool:
+        """True when both the provider URL and a non-empty key are set.
+
+        Convenience predicate for tests and callers. The runner preflight
+        performs the same check with the concrete values because it also needs
+        ``provider_base_url``/``provider_api_key`` to build B's environment.
+        """
+        key = self.provider_api_key
+        return (
+            bool(self.provider_base_url)
+            and key is not None
+            and bool(key.get_secret_value().strip())
+        )
 
 
 def _field_defaults() -> dict[str, Any]:

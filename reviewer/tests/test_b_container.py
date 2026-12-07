@@ -12,6 +12,7 @@ from typing import Any, Self, cast
 
 import pytest
 import yaml
+from app.runner import ENTRYPOINT_GUARD_MARKER as RUNNER_GUARD_MARKER
 
 REVIEWER_ROOT = Path(__file__).resolve().parents[1]
 CONTAINERS = REVIEWER_ROOT / "containers"
@@ -123,8 +124,10 @@ def _product_debug_env(home: Path) -> dict[str, str]:
         "OPENCODE_CONFIG_DIR": str(AGENT_DIR),
         "OPENCODE_DISABLE_PROJECT_CONFIG": "1",
         "OPENCODE_DISABLE_CLAUDE_CODE": "1",
-        "ALFAGEN_BASE_URL": "https://alfagen.example.invalid/v1",
-        "ALFAGEN_API_KEY": "test-only",
+        "PROVIDER_NAME": "alfagen",
+        "PROVIDER_MODEL": "VIP-EVC-DeepSeek-V4.1-Flash",
+        "PROVIDER_BASE_URL": "https://alfagen.example.invalid/v1",
+        "PROVIDER_API_KEY": "test-only",
     }
 
 
@@ -220,8 +223,8 @@ def test_dockerfile_b_pins_opencode_and_runs_non_root() -> None:
     assert "USER reviewer" in dockerfile
     assert dockerfile.rfind("USER reviewer") > dockerfile.rfind("adduser")
     assert "USER root" not in dockerfile
-    assert "ENV ALFAGEN" not in dockerfile
-    assert "\n    ALFAGEN" not in dockerfile
+    assert "ENV PROVIDER_API_KEY" not in dockerfile
+    assert "ENV PROVIDER_BASE_URL" not in dockerfile
     for forbidden in ("GITHUB_PAT", "GITHUB_WEBHOOK_SECRET", "DATABASE_URL"):
         assert forbidden not in dockerfile
     assert "COPY . " not in dockerfile
@@ -259,12 +262,12 @@ def test_b_entrypoint_is_executable_and_runs_headless_opencode() -> None:
     assert "--standalone" in entrypoint
     assert "--format json" in entrypoint
     assert f"--agent {PRIMARY_AGENT}" in entrypoint
-    assert "--model alfagen/VIP-EVC-DeepSeek-V4.1-Flash" in entrypoint
+    assert '--model "${PROVIDER_NAME}/${PROVIDER_MODEL}"' in entrypoint
     assert "--auto" in entrypoint
     assert "GITHUB_PAT GITHUB_TOKEN GH_TOKEN DATABASE_URL GITHUB_WEBHOOK_SECRET" in entrypoint
     assert "OPENCODE_CONFIG_CONTENT" in entrypoint
-    assert "ALFAGEN_BASE_URL" in entrypoint
-    assert "ALFAGEN_API_KEY" in entrypoint
+    assert "PROVIDER_BASE_URL" in entrypoint
+    assert "PROVIDER_API_KEY" in entrypoint
     assert 'mkdir -p "$HOME" /tmp/opencode' in entrypoint
 
 
@@ -276,8 +279,10 @@ def test_b_entrypoint_refuses_c_secrets_and_missing_prompt(tmp_path: Path) -> No
         "PATH": os.environ.get("PATH", ""),
         "HOME": str(tmp_path / "home"),
         "OPENCODE_CONFIG_DIR": str(config_dir),
-        "ALFAGEN_BASE_URL": "https://alfagen.example.invalid/v1",
-        "ALFAGEN_API_KEY": "test-only",
+        "PROVIDER_NAME": "alfagen",
+        "PROVIDER_MODEL": "VIP-EVC-DeepSeek-V4.1-Flash",
+        "PROVIDER_BASE_URL": "https://alfagen.example.invalid/v1",
+        "PROVIDER_API_KEY": "test-only",
     }
     (tmp_path / "home").mkdir()
 
@@ -302,6 +307,53 @@ def test_b_entrypoint_refuses_c_secrets_and_missing_prompt(tmp_path: Path) -> No
     )
     assert refused.returncode == 1
     assert "GITHUB_PAT" in refused.stderr
+
+
+@pytest.mark.parametrize("legacy", ["ALFAGEN_BASE_URL", "ALFAGEN_API_KEY"])
+def test_b_entrypoint_fails_closed_on_legacy_alfagen_vars(tmp_path: Path, legacy: str) -> None:
+    """D-163: after the PROVIDER_* rename a stale ALFAGEN_* in B is a config error.
+
+    The old provider names must not survive into B: if one arrives (a stale
+    deployment or a misconfigured caller), the entrypoint refuses to start so
+    the run fails closed instead of silently using the wrong provider contract.
+    """
+    env = _entrypoint_env(tmp_path)
+    entrypoint = _sandboxed_entrypoint(tmp_path, Path(env["OPENCODE_CONFIG_DIR"]))
+    env[legacy] = "stale-value"
+
+    result = subprocess.run(
+        ["sh", str(entrypoint), "review"],
+        env=env,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 1
+    assert legacy in result.stderr
+    assert "forbidden environment variable" in result.stderr
+    # Runner recognition relies on this stable marker (D-166); keep it exact.
+    assert RUNNER_GUARD_MARKER in result.stderr
+    # The guard must not echo the value.
+    assert "stale-value" not in result.stderr
+
+
+def test_b_entrypoint_requires_provider_env(tmp_path: Path) -> None:
+    """D-163: the four PROVIDER_* variables are required to start B."""
+    env = _entrypoint_env(tmp_path)
+    entrypoint = _sandboxed_entrypoint(tmp_path, Path(env["OPENCODE_CONFIG_DIR"]))
+
+    for name in ("PROVIDER_NAME", "PROVIDER_MODEL", "PROVIDER_BASE_URL", "PROVIDER_API_KEY"):
+        missing = {key: value for key, value in env.items() if key != name}
+        result = subprocess.run(
+            ["sh", str(entrypoint), "review"],
+            env=missing,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode != 0
+        assert name in result.stderr
 
 
 def test_b_env_forces_isolation_values() -> None:
@@ -370,8 +422,10 @@ def test_b_entrypoint_executes_the_pinned_headless_command(tmp_path: Path) -> No
         "OPENCODE_CONFIG_DIR": "/evil",
         "OPENCODE_DISABLE_PROJECT_CONFIG": "0",
         "OPENCODE_DISABLE_CLAUDE_CODE": "0",
-        "ALFAGEN_BASE_URL": "https://alfagen.example.invalid/v1",
-        "ALFAGEN_API_KEY": "test-only",
+        "PROVIDER_NAME": "alfagen",
+        "PROVIDER_MODEL": "VIP-EVC-DeepSeek-V4.1-Flash",
+        "PROVIDER_BASE_URL": "https://alfagen.example.invalid/v1",
+        "PROVIDER_API_KEY": "test-only",
     }
     result = subprocess.run(
         ["sh", str(entrypoint), "review the pull request"],
@@ -403,11 +457,11 @@ def test_env_examples_only_have_empty_b_provider_values() -> None:
     containers_values = _env_values(CONTAINERS_ENV_EXAMPLE)
     reviewer_values = _env_values(REVIEWER_ENV_EXAMPLE)
 
-    assert containers_values["ALFAGEN_BASE_URL"] == ""
-    assert containers_values["ALFAGEN_API_KEY"] == ""
+    assert containers_values["PROVIDER_BASE_URL"] == ""
+    assert containers_values["PROVIDER_API_KEY"] == ""
     assert containers_values["B_CA_CERT_HOST_PATH"] == ""
     assert containers_values["B_CA_CERT_CONTAINER_PATH"] == ""
-    assert reviewer_values["ALFAGEN_API_KEY"] == ""
+    assert reviewer_values["PROVIDER_API_KEY"] == ""
     assert reviewer_values["B_CA_CERT_HOST_PATH"] == ""
     assert reviewer_values["B_CA_CERT_CONTAINER_PATH"] == ""
     reviewer_env = _read(REVIEWER_ENV_EXAMPLE)
@@ -472,8 +526,10 @@ def _entrypoint_env(tmp_path: Path) -> dict[str, str]:
         "PATH": os.environ.get("PATH", ""),
         "HOME": str(tmp_path / "home"),
         "OPENCODE_CONFIG_DIR": str(config_dir),
-        "ALFAGEN_BASE_URL": "https://alfagen.example.invalid/v1",
-        "ALFAGEN_API_KEY": "test-only",
+        "PROVIDER_NAME": "alfagen",
+        "PROVIDER_MODEL": "VIP-EVC-DeepSeek-V4.1-Flash",
+        "PROVIDER_BASE_URL": "https://alfagen.example.invalid/v1",
+        "PROVIDER_API_KEY": "test-only",
     }
 
 
@@ -609,7 +665,13 @@ def test_compose_keeps_b_out_of_long_lived_services() -> None:
     assert "ephemeral B" in source
     assert "Dockerfile.b" in source
     assert "reviewer-provider" in source
-    for key in ("ALFAGEN_API_KEY", "ALFAGEN_BASE_URL", "B_CA_CERT_HOST_PATH"):
+    for key in (
+        "PROVIDER_API_KEY",
+        "PROVIDER_BASE_URL",
+        "PROVIDER_NAME",
+        "PROVIDER_MODEL",
+        "B_CA_CERT_HOST_PATH",
+    ):
         assert key not in compose["services"]["app"]["environment"]
         assert key not in compose["services"]["poller"]["environment"]
         assert key in compose["services"]["worker"]["environment"]
@@ -633,8 +695,10 @@ def test_container_docs_describe_read_only_ephemeral_b() -> None:
         "/opt/reviewer/config:ro",
         "reviewer-provider",
         "GITHUB_PAT",
-        "ALFAGEN_BASE_URL",
-        "ALFAGEN_API_KEY",
+        "PROVIDER_BASE_URL",
+        "PROVIDER_API_KEY",
+        "PROVIDER_NAME",
+        "PROVIDER_MODEL",
     ):
         assert token in docs, f"containers/README.md is missing {token!r}"
 
@@ -671,7 +735,9 @@ def test_agent_and_main_readme_describe_the_product_config() -> None:
         "OPENCODE_CONFIG_DIR",
         "debug config",
         "debug agents",
-        "ALFAGEN_BASE_URL",
+        "PROVIDER_BASE_URL",
+        "PROVIDER_NAME",
+        "PROVIDER_MODEL",
     ):
         assert token in agent_docs, f"agent/README.md is missing {token!r}"
 
@@ -680,7 +746,8 @@ def test_agent_and_main_readme_describe_the_product_config() -> None:
         "Dockerfile.b",
         "b-env.sh",
         "reviewer-provider",
-        "ALFAGEN_BASE_URL",
+        "PROVIDER_BASE_URL",
+        "PROVIDER_API_KEY",
         'OPENCODE_CONFIG_DIR="$PWD/agent"',
         "run_debug config",
         "run_debug agents",
@@ -748,7 +815,7 @@ def test_opencode_run_does_not_load_project_global_claude_or_agents_instructions
     project, home = _prepare_isolation_tree(tmp_path)
     with _MockProvider() as provider:
         env = _product_debug_env(home)
-        env["ALFAGEN_BASE_URL"] = provider.base_url
+        env["PROVIDER_BASE_URL"] = provider.base_url
         result = subprocess.run(
             [
                 "opencode",

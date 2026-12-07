@@ -56,7 +56,7 @@ STALE_RUN_DIR_AGE: Final[timedelta] = timedelta(hours=24)
 _FORBIDDEN_INPUT_KEYS: Final[frozenset[str]] = frozenset(
     {
         "access_token",
-        "alfagen_api_key",
+        "provider_api_key",
         "api_key",
         "database_url",
         "github_pat",

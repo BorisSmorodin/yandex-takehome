@@ -45,7 +45,7 @@ from app.publisher import (
     PublicationResult,
     PublicationStatus,
 )
-from app.review_schema import ReviewJson
+from app.review_schema import IncompleteReason, ReviewJson
 from app.review_validation import (
     NormalizedReview,
     ReviewCaps,
@@ -169,6 +169,7 @@ class ReviewExecutor:
             spec_version=SPEC_VERSION,
             opencode_version=self._settings.opencode_version,
             model=self._settings.opencode_model,
+            provider_name=self._settings.provider_name,
         )
 
         totals = _RunnerTotals()
@@ -186,6 +187,20 @@ class ReviewExecutor:
                 "review identity cannot be constructed from the job",
             )
         diff = self._read_diff(context)
+        if context.partial_review_reason is not None and not context.dry_run:
+            # AC-12: the diff is over the size cap, so B is not started. C
+            # publishes a deterministic partial review through the normal
+            # publisher path (output safety, check-then-create, retries).
+            # Dry-run never reaches this path: it builds the diff locally and has
+            # no publisher, so no GitHub size cap applies to it (spec §16.4).
+            return await self._publish_partial_review(
+                context,
+                review_context,
+                totals,
+                started=started,
+                deadline=deadline,
+                diff=diff or b"",
+            )
         if diff is None:
             return self._failed(
                 started,
@@ -461,6 +476,116 @@ class ReviewExecutor:
             return diff_path.read_bytes()
         except OSError:
             return None
+
+    async def _publish_partial_review(
+        self,
+        context: RunContext,
+        review_context: ReviewContext,
+        totals: _RunnerTotals,
+        *,
+        started: float,
+        deadline: datetime,
+        diff: bytes,
+    ) -> ExecutionResult:
+        """Publish a deterministic partial review without running B (AC-12).
+
+        Used when the diff exceeds the analysis cap: the review is a summary-only
+        ``COMMENT`` with ``review_complete=false`` and
+        ``incomplete_reason=diff_too_large``. The summary is a neutral statement
+        about the size limit and never describes or invents any code content.
+        Publication goes through the same publisher (output safety,
+        check-then-create, durability) as a normal review.
+        """
+        reason = IncompleteReason.DIFF_TOO_LARGE
+        review = ReviewJson(
+            schema_version="1.0",
+            purpose="review",
+            repo=review_context.repo,
+            pr_number=review_context.pr_number,
+            head_sha=review_context.head_sha,
+            event="COMMENT",
+            summary=_partial_review_summary(context.review_language),
+            review_complete=False,
+            incomplete_reason=reason,
+            suspected_injection=False,
+            findings=(),
+        )
+        log_event(
+            logger,
+            logging.INFO,
+            "json_validated",
+            "executor_partial_review run=%s reason=%s",
+            context.run_id,
+            reason.value,
+            run_id=context.run_id,
+            repo=context.repo_full_name,
+            pr_number=context.pr_number,
+            head_sha=context.head_sha,
+            stage="json_validated",
+            status="validated",
+            review_complete=False,
+            incomplete_reason=reason.value,
+            suspected_injection=False,
+        )
+        if self._publisher is None:
+            return self._failed(
+                started,
+                REASON_PUBLISHER_MISSING,
+                totals,
+                "dry_run is disabled but no publisher is configured",
+                review_complete=False,
+                incomplete_reason=reason.value,
+                suspected_injection=False,
+            )
+        if self._now() >= deadline:
+            return self._failed(
+                started,
+                REASON_RUN_TIMEOUT,
+                totals,
+                "run deadline exceeded before partial review publication",
+                review_complete=False,
+                incomplete_reason=reason.value,
+                suspected_injection=False,
+            )
+        request = PublicationRequest(
+            repo_full_name=context.repo_full_name.strip().lower(),
+            pr_number=context.pr_number,
+            head_sha=context.head_sha.strip().lower(),
+            review=review,
+            diff=diff,
+            started_at=context.started_at or self._now(),
+            review_id=context.review_id,
+            run_id=context.run_id,
+        )
+        await self._report_stage(context, RunStage.PUBLISHING)
+        publication, publication_ms, publication_attempts = await self._publish_with_retry(
+            context,
+            request,
+            deadline=deadline,
+        )
+        if publication is None:
+            return self._failed(
+                started,
+                REASON_RUN_TIMEOUT,
+                totals,
+                "run deadline exceeded during partial review publication",
+                publication_ms=publication_ms,
+                review_complete=False,
+                incomplete_reason=reason.value,
+                suspected_injection=False,
+                publication_attempts=publication_attempts,
+            )
+        return self._from_publication(
+            context,
+            publication,
+            review,
+            totals,
+            started=started,
+            validation_ms=0,
+            publication_ms=publication_ms,
+            repair_attempted=False,
+            publication_attempts=publication_attempts,
+        )
 
     def _runner_failure(
         self,
@@ -952,7 +1077,7 @@ class ReviewExecutor:
     def _secret_values(self) -> tuple[str, ...]:
         """Configured secret values, used only to scrub error log fields."""
         values: list[str] = []
-        for secret in (self._settings.github_pat, self._settings.alfagen_api_key):
+        for secret in (self._settings.github_pat, self._settings.provider_api_key):
             if secret is None:
                 continue
             value = secret.get_secret_value()
@@ -974,6 +1099,29 @@ class ReviewExecutor:
 
 def _elapsed_ms(started: float) -> int:
     return int((time.monotonic() - started) * 1000)
+
+
+# AC-12: neutral, language-matched explanation for the deterministic partial
+# review. It states only that the change could not be analysed and never
+# describes or guesses any code content (spec §8.5).
+_PARTIAL_REVIEW_SUMMARIES: Final[dict[str, str]] = {
+    "en": (
+        "This change was not reviewed: the diff is larger than the analysis "
+        "limit. No findings are included because the code was not analysed, and "
+        "the absence of comments here does not mean the change is fine. Split "
+        "the change into smaller parts or request a manual review."
+    ),
+    "ru": (
+        "Это изменение не проверено: diff превышает лимит для анализа. "
+        "Замечаний нет, потому что код не анализировался, и отсутствие "
+        "комментариев не означает, что изменение безопасно. Разбейте "
+        "изменение на части или запросите ручную проверку."
+    ),
+}
+
+
+def _partial_review_summary(language: str) -> str:
+    return _PARTIAL_REVIEW_SUMMARIES.get(language, _PARTIAL_REVIEW_SUMMARIES["en"])
 
 
 def _incomplete_value(review: ReviewJson) -> str | None:

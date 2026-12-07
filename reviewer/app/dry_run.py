@@ -14,7 +14,7 @@ used, so the command works without Docker, a provider key or a PAT::
 
 ``--runner real`` starts the real ephemeral B container through
 :class:`~app.runner.OpenCodeRunner`; it needs Docker, the built B image and
-``ALFAGEN_BASE_URL``/``ALFAGEN_API_KEY``. ``--repo``/``--base-sha``/``--head-sha``
+``PROVIDER_BASE_URL``/``PROVIDER_API_KEY``. ``--repo``/``--base-sha``/``--head-sha``
 point the pipeline at an existing local repository. ``--final-text`` injects an
 exact B response (for invalid/secret fixtures).
 """

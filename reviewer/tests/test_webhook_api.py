@@ -12,6 +12,7 @@ from app.main import create_app
 from fastapi.testclient import TestClient
 
 from tests.db_helpers import DatabaseFactory, execute, fetch_all, fetch_scalar
+from tests.helpers import structured_records
 from tests.webhook_fixtures import (
     HEAD_SHA,
     NEW_HEAD_SHA,
@@ -745,6 +746,50 @@ def test_invalid_signature_returns_401(postgres_database: DatabaseFactory) -> No
 
     assert response.status_code == 401
     assert _jobs(database_url) == []
+
+
+def test_invalid_signature_leaves_a_rejection_log_without_body_or_secret(
+    postgres_database: DatabaseFactory,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """AC-2: a rejected HMAC leaves an audit log entry, never body or secret."""
+    database_url = postgres_database()
+    sentinel = "SENTINEL-SIGNATURE-BODY-DO-NOT-LOG"
+    body = _body(title=sentinel, body=sentinel)
+    bad_signature = "sha256=" + "0" * 64
+    caplog.set_level(logging.DEBUG, logger="app.webhook")
+
+    with TestClient(create_app(_settings(database_url))) as client:
+        response = client.post(
+            "/webhooks/github",
+            content=body,
+            headers={**_headers(body), "X-Hub-Signature-256": bad_signature},
+        )
+
+    assert response.status_code == 401
+    assert response.json()["detail"] == "invalid_signature"
+    assert _jobs(database_url) == []
+
+    # A structured rejection event exists with the stable code, either as a
+    # JSON ``event`` or a ``webhook_*`` message (D-131).
+    records = structured_records(caplog)
+    rejected = [
+        record
+        for record in records
+        if record["event"] == "failed"
+        and (
+            "webhook_rejected" in record["message"]
+            or record.get("error_code") == "invalid_signature"
+        )
+    ]
+    assert rejected, "rejected HMAC must leave an audit log entry"
+    assert any(record.get("error_code") == "invalid_signature" for record in rejected)
+    assert any("invalid_signature" in record["message"] for record in rejected)
+
+    # The log never contains the raw body, the signature header, or the secret.
+    assert sentinel not in caplog.text
+    assert bad_signature not in caplog.text
+    assert WEBHOOK_SECRET not in caplog.text
 
 
 def test_signature_is_checked_before_json_parsing(

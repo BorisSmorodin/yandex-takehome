@@ -53,9 +53,10 @@ EXPECTED_DEFAULTS: dict[str, object] = {
     "reviewer_config_host_path": None,
     "b_ca_cert_host_path": None,
     "b_ca_cert_container_path": None,
-    "opencode_model": "alfagen/VIP-EVC-DeepSeek-V4.1-Flash",
-    "alfagen_base_url": None,
-    "alfagen_api_key": None,
+    "provider_name": "alfagen",
+    "provider_base_url": None,
+    "provider_api_key": None,
+    "provider_model": "VIP-EVC-DeepSeek-V4.1-Flash",
     "b_provider_network": "reviewer-provider",
     "b_cpu_limit": 2.0,
     "b_memory_limit": "2g",
@@ -176,8 +177,8 @@ def test_bare_allowlist_entry_is_not_owner_qualified() -> None:
         "GITHUB_PAT",
         "GITHUB_WEBHOOK_SECRET",
         "DATABASE_URL",
-        "ALFAGEN_API_KEY",
-        "ALFAGEN_BASE_URL",
+        "PROVIDER_API_KEY",
+        "PROVIDER_BASE_URL",
         "SQLITE_PATH",
     ],
 )
@@ -205,7 +206,7 @@ def test_secrets_are_masked_in_repr_and_json() -> None:
         "GITHUB_PAT": "test-github-token",
         "GITHUB_WEBHOOK_SECRET": "test-webhook-secret",
         "DATABASE_URL": "postgresql://reviewer:test-db-password@db:5432/reviewer",
-        "ALFAGEN_API_KEY": "test-provider-key",
+        "PROVIDER_API_KEY": "test-provider-key",
     }
     settings = load_settings(secret_values)
 
@@ -271,7 +272,11 @@ def test_documented_ranges_accept_boundaries(var_name: str, value: str, expected
         ({"B_PROVIDER_NETWORK": "host"}, "dedicated provider network"),
         ({"B_PROVIDER_NETWORK": "reviewer_default"}, "dedicated provider network"),
         ({"B_PROVIDER_NETWORK": "bad network"}, "valid Docker network name"),
-        ({"ALFAGEN_BASE_URL": "not-a-url"}, "absolute http"),
+        ({"PROVIDER_BASE_URL": "not-a-url"}, "absolute http"),
+        ({"PROVIDER_BASE_URL": "ftp://x"}, "absolute http"),
+        ({"PROVIDER_NAME": "bad name"}, "plain identifier"),
+        ({"PROVIDER_NAME": "bad/name"}, "plain identifier"),
+        ({"PROVIDER_MODEL": "bad model"}, "plain model name"),
         ({"OPENCODE_CONFIG_DIR": "relative/config"}, "absolute path"),
     ],
 )
@@ -380,3 +385,60 @@ def test_effective_ca_cert_container_path_is_none_without_ca() -> None:
     assert settings.b_ca_cert_host_path is None
     assert settings.b_ca_cert_container_path is None
     assert settings.effective_b_ca_cert_container_path is None
+
+
+# --- provider abstraction (D-163) -------------------------------------------
+
+
+def test_opencode_model_is_derived_from_provider_name_and_model() -> None:
+    settings = load_settings(
+        {
+            "PROVIDER_NAME": "acme",
+            "PROVIDER_MODEL": "acme-chat-9",
+            "PROVIDER_BASE_URL": "https://acme.example.invalid/v1",
+            "PROVIDER_API_KEY": "test-only",
+        }
+    )
+
+    assert settings.provider_name == "acme"
+    assert settings.opencode_model == "acme/acme-chat-9"
+    assert settings.provider_configured is True
+
+
+def test_default_opencode_model_keeps_the_alfagen_reference() -> None:
+    settings = load_settings({})
+
+    assert settings.provider_name == "alfagen"
+    assert settings.provider_model == "VIP-EVC-DeepSeek-V4.1-Flash"
+    assert settings.opencode_model == "alfagen/VIP-EVC-DeepSeek-V4.1-Flash"
+
+
+def test_legacy_alfagen_env_is_no_longer_read_as_a_provider_alias() -> None:
+    """D-163 full migration: only PROVIDER_* is read; ALFAGEN_* is ignored."""
+    settings = load_settings(
+        {
+            "ALFAGEN_BASE_URL": "https://legacy.example.invalid/v1",
+            "ALFAGEN_API_KEY": "legacy-key",
+        }
+    )
+
+    assert settings.provider_base_url is None
+    assert settings.provider_api_key is None
+    assert settings.provider_configured is False
+    assert not hasattr(settings, "alfagen_base_url")
+    assert not hasattr(settings, "alfagen_api_key")
+
+
+def test_provider_configured_requires_both_url_and_key() -> None:
+    url_only = load_settings({"PROVIDER_BASE_URL": "https://acme.example.invalid/v1"})
+    key_only = load_settings({"PROVIDER_API_KEY": "test-only"})
+    blank_key = load_settings(
+        {
+            "PROVIDER_BASE_URL": "https://acme.example.invalid/v1",
+            "PROVIDER_API_KEY": "   ",
+        }
+    )
+
+    assert url_only.provider_configured is False
+    assert key_only.provider_configured is False
+    assert blank_key.provider_configured is False

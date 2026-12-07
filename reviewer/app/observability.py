@@ -90,6 +90,7 @@ LOGGABLE_FIELDS: Final[frozenset[str]] = frozenset(
         "spec_version",
         "opencode_version",
         "model",
+        "provider_name",
         # Operational identifiers that are not user content.
         "delivery",
         "worker",

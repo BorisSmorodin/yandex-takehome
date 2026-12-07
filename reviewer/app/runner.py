@@ -10,9 +10,10 @@ Security invariants implemented here:
 
 * the container gets three read-only bind mounts (repo, input, config) plus an
   optional fourth read-only CA bundle mount, and a tmpfs ``/tmp`` only;
-* the only environment values are ``ALFAGEN_BASE_URL``/``ALFAGEN_API_KEY`` and,
-  when an internal CA bundle is configured, ``NODE_EXTRA_CA_CERTS`` and
-  ``SSL_CERT_FILE`` pointing at that mount;
+* the only environment values are the provider contract
+  (``PROVIDER_NAME``/``PROVIDER_MODEL``/``PROVIDER_BASE_URL``/
+  ``PROVIDER_API_KEY``) and, when an internal CA bundle is configured,
+  ``NODE_EXTRA_CA_CERTS`` and ``SSL_CERT_FILE`` pointing at that mount;
 * the CA bind source is the host path ``B_CA_CERT_HOST_PATH`` (resolved by the
   Docker daemon), while the preflight validates the worker-visible
   ``B_CA_CERT_CONTAINER_PATH``; reusing one value would fail when the worker is
@@ -52,7 +53,6 @@ from app.docker_client import (
     DockerClientError,
     DockerContainer,
     DockerImageMissingError,
-    DockerNetworkConfigError,
     DockerSdkClient,
 )
 from app.jsonl import (
@@ -95,6 +95,15 @@ REQUIRED_INPUT_FILES: Final[tuple[str, ...]] = (
     "diff.patch",
     "comments.json",
 )
+
+# Stable prefix of every fail-closed guard message emitted by
+# ``containers/b-entrypoint.sh`` before OpenCode starts ("refusing to start B:
+# ..."). A B that exits non-zero with this marker never reached the model: it is
+# an environment/config error (forbidden secret, legacy ALFAGEN_*, inline
+# config, missing product config or unreadable CA), not an OpenCode exit and
+# must not be retried. ``_is_entrypoint_guard_failure`` maps the marker to
+# ``runner_config_invalid`` before the generic exit-code classification.
+ENTRYPOINT_GUARD_MARKER: Final[str] = "refusing to start B:"
 
 # The prompt is intentionally static. PR title/body/diff are untrusted data and
 # live only in the read-only input files; they never become argv.
@@ -228,19 +237,10 @@ class OpenCodeRunner:
                 client.ensure_network,
                 self._settings.b_provider_network,
             )
-        except DockerNetworkConfigError as exc:
-            # The provider network exists/created without ``internal``: B would
-            # have unbounded egress. That is a configuration error, not a
-            # transient daemon hiccup, so fail closed without a retry.
-            return self._failure(
-                request,
-                started,
-                "runner_network_insecure",
-                RunnerErrorKind.CONFIG,
-                self._sanitize(str(exc)),
-                retryable=False,
-            )
         except DockerClientError as exc:
+            # D-162: egress is no longer restricted, so a plain dedicated bridge
+            # is accepted. A failure here means the network could not be
+            # created/found at all; that is a transient daemon problem.
             return self._failure(
                 request,
                 started,
@@ -279,6 +279,7 @@ class OpenCodeRunner:
             stage="b_started",
             opencode_version=self._settings.opencode_version,
             model=self._settings.opencode_model,
+            provider_name=self._settings.provider_name,
         )
 
         container: DockerContainer | None = None
@@ -481,15 +482,15 @@ class OpenCodeRunner:
                 retryable=False,
             )
 
-        base_url = self._settings.alfagen_base_url
-        api_key = self._settings.alfagen_api_key
+        base_url = self._settings.provider_base_url
+        api_key = self._settings.provider_api_key
         if not base_url or api_key is None or not api_key.get_secret_value().strip():
             return self._failure(
                 request,
                 started,
                 "runner_config_invalid",
                 RunnerErrorKind.CONFIG,
-                "ALFAGEN_BASE_URL and ALFAGEN_API_KEY are required to start B",
+                "PROVIDER_BASE_URL and PROVIDER_API_KEY are required to start B",
                 retryable=False,
             )
 
@@ -537,8 +538,10 @@ class OpenCodeRunner:
             )
 
         environment = {
-            "ALFAGEN_BASE_URL": base_url,
-            "ALFAGEN_API_KEY": api_key.get_secret_value(),
+            "PROVIDER_NAME": self._settings.provider_name,
+            "PROVIDER_MODEL": self._settings.provider_model,
+            "PROVIDER_BASE_URL": base_url,
+            "PROVIDER_API_KEY": api_key.get_secret_value(),
         }
         labels = {
             LABEL_RUN: str(request.run_id),
@@ -625,6 +628,20 @@ class OpenCodeRunner:
         except OSError:
             return False
         return True
+
+    @staticmethod
+    def _is_entrypoint_guard_failure(stderr: str) -> bool:
+        """True when B's entrypoint refused to start before OpenCode ran.
+
+        The guard messages in ``containers/b-entrypoint.sh`` all start with the
+        stable :data:`ENTRYPOINT_GUARD_MARKER`; a forbidden C secret, a legacy
+        ``ALFAGEN_*`` variable, inline ``OPENCODE_CONFIG*``, a missing product
+        config or an unreadable CA all end in ``exit 1``. They are one class of
+        configuration error (spec §7.2/§13), never a retryable OpenCode exit.
+        The stderr has already been sanitized before this runs, so no secret is
+        echoed.
+        """
+        return ENTRYPOINT_GUARD_MARKER in stderr
 
     def _is_ca_mount_failure(self, message: str, spec: ContainerSpec) -> bool:
         """Tell an unusable CA bind source apart from other create errors.
@@ -890,6 +907,29 @@ class OpenCodeRunner:
                 spec,
             )
 
+        # The B entrypoint fails closed before OpenCode starts for every
+        # forbidden/invalid environment (C secrets, legacy ALFAGEN_*, inline
+        # config, missing product config, unreadable CA). That is a
+        # configuration error (spec §7.2/§13: ``runner_config_invalid``,
+        # CONFIG, no retry), not an OpenCode exit. Check the stable marker
+        # BEFORE the generic non-zero exit classification so a stale
+        # ``ALFAGEN_*`` or a leaked PAT never becomes a retryable
+        # ``opencode_exit``.
+        if exit_code != 0 and self._is_entrypoint_guard_failure(safe_stderr):
+            return self._finish_build(
+                replace(
+                    base,
+                    error_kind=RunnerErrorKind.CONFIG,
+                    error_code="runner_config_invalid",
+                    error_message=self._sanitize(
+                        "B entrypoint refused to start: forbidden or invalid "
+                        "environment (see B stderr)"
+                    ),
+                    retryable=False,
+                ),
+                spec,
+            )
+
         if exit_code != 0:
             return self._finish_build(
                 replace(
@@ -953,6 +993,7 @@ class OpenCodeRunner:
             peak_memory_mb=result.peak_memory_mb,
             opencode_version=self._settings.opencode_version,
             model=self._settings.opencode_model,
+            provider_name=self._settings.provider_name,
             error_code=result.error_code,
         )
 
@@ -1009,7 +1050,7 @@ class OpenCodeRunner:
     def _secret_values(self) -> tuple[str, ...]:
         values: list[str] = []
         for secret in (
-            self._settings.alfagen_api_key,
+            self._settings.provider_api_key,
             self._settings.github_pat,
             self._settings.github_webhook_secret,
             self._settings.database_url,
@@ -1019,8 +1060,8 @@ class OpenCodeRunner:
             value = secret.get_secret_value()
             if value:
                 values.append(value)
-        if self._settings.alfagen_base_url:
-            values.append(self._settings.alfagen_base_url)
+        if self._settings.provider_base_url:
+            values.append(self._settings.provider_base_url)
         # CA paths are not secrets, but the daemon quotes the host bind source
         # in create errors; redact both sides so a path never lands in
         # runs.error_message or logs (F-2). The values stay local to redaction
@@ -1056,6 +1097,7 @@ __all__ = [
     "B_REPO_TARGET",
     "B_USER",
     "CONTAINER_NAME_PREFIX",
+    "ENTRYPOINT_GUARD_MARKER",
     "LABEL_PR",
     "LABEL_RUN",
     "REVIEW_PROMPT",

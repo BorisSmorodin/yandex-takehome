@@ -6,6 +6,7 @@ import logging
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 from uuid import UUID
 
@@ -23,7 +24,13 @@ from app.publisher import (
 from app.review_schema import ReviewJson
 
 from tests.helpers import structured_records
-from tests.review_helpers import diff_text, finding, payload_with_findings, valid_payload
+from tests.review_helpers import (
+    diff_text,
+    finding,
+    payload_with_findings,
+    valid_payload,
+    valid_response,
+)
 
 TOKEN = "test-only-github-token-1234567890"
 REPO = "owner/repo"
@@ -153,6 +160,15 @@ class _Server:
     reviews_by_id: dict[int, dict[str, Any]] = field(default_factory=dict)
     review_status: int = 200
     post_plan: list[Callable[[dict[str, Any]], httpx.Response]] = field(default_factory=list)
+    # F-C (AC-10): the first POST creates the review server-side but answers
+    # 502, so the publisher/executor must find it on the retry. The created
+    # review is stored in ``created_reviews`` and surfaced through list_reviews.
+    post_502_after_create: bool = False
+    created_reviews: list[dict[str, Any]] = field(default_factory=list)
+    # Submitted-at for a review the fake server "created"; the worker-level
+    # integration test sets it close to the run start so the publisher's
+    # lookback window treats it as a real duplicate candidate.
+    created_submitted_at: str = "2026-12-02T10:03:00Z"
     post_bodies: list[dict[str, Any]] = field(default_factory=list)
     calls: list[tuple[str, str]] = field(default_factory=list)
 
@@ -173,9 +189,10 @@ class _Server:
             if self.reviews_status != 200:
                 return httpx.Response(self.reviews_status, headers=self.reviews_headers, json={})
             page = request.url.params.get("page", "1")
+            existing = self.reviews + self.created_reviews
             if self.review_pages is not None:
                 return httpx.Response(200, json=self.review_pages.get(page, []))
-            return httpx.Response(200, json=self.reviews if page == "1" else [])
+            return httpx.Response(200, json=existing if page == "1" else [])
         if request.method == "GET" and path.startswith(f"/repos/{REPO}/pulls/{PR}/reviews/"):
             if self.review_status != 200:
                 return httpx.Response(self.review_status, json={})
@@ -187,8 +204,18 @@ class _Server:
         if request.method == "POST" and path == f"/repos/{REPO}/pulls/{PR}/reviews":
             body = json.loads(request.content)
             self.post_bodies.append(body)
+            if self.post_502_after_create and not self.created_reviews:
+                created = _api_review(
+                    id=777,
+                    body=str(body.get("body", "")),
+                    submitted_at=self.created_submitted_at,
+                )
+                self.created_reviews.append(created)
+                return httpx.Response(502, json={"message": "Bad Gateway"})
             if self.post_plan:
                 return self.post_plan.pop(0)(body)
+            created = _api_review(id=777, body=str(body.get("body", "")))
+            self.created_reviews.append(created)
             return _success(body)
         return httpx.Response(404, json={"message": "Not Found"})
 
@@ -1302,3 +1329,468 @@ def test_publication_created_log_includes_redacted_count(
     assert record["review_id"] == 777
     assert "redacted=1" in record["message"]
     assert "bob@example.com" not in caplog.text
+
+
+# --- AC-10: POST created a review but answered 502 --------------------------
+
+
+def test_502_after_create_finds_the_review_on_retry_without_duplicate() -> None:
+    """AC-10: a 502 after a successful create must not duplicate the review.
+
+    The first ``publish`` sees ``RETRY`` because the POST returned 502; the
+    review already exists on the server. The next attempt (the executor retries
+    publication, never B) finds it via ``list_reviews`` and reports
+    ``existing_review=True`` with exactly one POST on the wire.
+    """
+    server = _Server(post_502_after_create=True)
+
+    first = _publish(server)
+    second = _publish(server)
+
+    assert first.status is PublicationStatus.RETRY
+    assert server.post_count() == 1
+    assert len(server.created_reviews) == 1
+
+    assert second.status is PublicationStatus.PUBLISHED
+    assert second.existing_review is True
+    assert second.review_id == 777
+    # No second POST: check-then-create found the already-created review.
+    assert server.post_count() == 1
+    assert ("GET", f"/repos/{REPO}/pulls/{PR}/reviews") in server.calls
+
+
+# --- AC-10 / AC-12 end to end through the real executor + publisher ----------
+
+
+class _ExecutorRunner:
+    """Runner double: returns one canned B response; records if it was called."""
+
+    def __init__(self, text: str) -> None:
+        self._text = text
+        self.requests: list[Any] = []
+
+    async def run(self, request: Any) -> Any:
+        from app.runner import RunnerResult
+
+        self.requests.append(request)
+        return RunnerResult(
+            run_id=request.run_id,
+            ok=True,
+            exit_code=0,
+            timed_out=False,
+            final_text=self._text,
+            session_id="session-1",
+            tokens_input=1,
+            tokens_output=1,
+            duration_ms=1,
+        )
+
+
+def _executor_context(tmp_path: Path, **overrides: Any) -> Any:
+    from app.checkout import RunPaths
+    from app.worker import RunContext
+
+    run_dir = tmp_path / "run"
+    paths = RunPaths(
+        run_dir=run_dir,
+        repo_dir=run_dir / "repo",
+        input_dir=run_dir / "input",
+        tmp_dir=run_dir / "tmp",
+        home_dir=run_dir / "home",
+    )
+    paths.input_dir.mkdir(parents=True, exist_ok=True)
+    (paths.input_dir / "diff.patch").write_text(diff_text(), encoding="utf-8")
+    now = datetime.now(UTC)
+    values: dict[str, Any] = {
+        "run_id": UUID("22222222-3333-4444-5555-666666666666"),
+        "job_id": UUID("77777777-8888-9999-aaaa-bbbbbbbbbbbb"),
+        "repo_full_name": REPO,
+        "pr_number": PR,
+        "head_sha": HEAD,
+        "base_ref": "main",
+        "base_sha": OLD_HEAD,
+        "paths": paths,
+        "dry_run": False,
+        "deadline": now + timedelta(seconds=3600),
+        "started_at": STARTED_AT,
+        "review_id": None,
+    }
+    values.update(overrides)
+    return RunContext(**values)
+
+
+def _settings_with_run_root(tmp_path: Path, **overrides: str) -> Settings:
+    return load_settings(
+        {
+            "GITHUB_PAT": TOKEN,
+            "ALLOWLIST_REPOS": REPO,
+            "RUN_ROOT": str(tmp_path / "runs"),
+            "MAX_TRANSIENT_RETRIES": "2",
+            **overrides,
+        }
+    )
+
+
+def _run_executor(
+    server: _Server,
+    runner: Any,
+    context: Any,
+    *,
+    settings: Settings,
+) -> Any:
+    from app.executor import ReviewExecutor
+
+    async def run() -> Any:
+        async_client = httpx.AsyncClient(transport=httpx.MockTransport(server))
+        client = GitHubClient(settings, client=async_client)
+        try:
+            publisher = Publisher(settings, client, clock=CLOCK)
+            executor = ReviewExecutor(
+                settings,
+                runner,
+                publisher,
+                artifact_dir=context.paths.run_dir / "artifacts",
+                sleep=lambda _delay: asyncio.sleep(0),
+            )
+            return await executor.execute(context)
+        finally:
+            await client.aclose()
+            await async_client.aclose()
+
+    return _run(run())
+
+
+def test_executor_502_after_create_finds_review_and_publishes(tmp_path: Path) -> None:
+    """AC-10 end to end: 502 after create -> published, existing review, no dup."""
+    from app.worker import ExecutionStatus
+
+    server = _Server(post_502_after_create=True)
+    runner = _ExecutorRunner(valid_response())
+    context = _executor_context(tmp_path)
+
+    result = _run_executor(server, runner, context, settings=_settings_with_run_root(tmp_path))
+
+    assert result.status is ExecutionStatus.PUBLISHED
+    assert result.review_id == 777
+    assert result.review_complete is True
+    assert result.publication_attempts == 2
+    # Exactly one POST created the review; the retry found it via list_reviews.
+    assert server.post_count() == 1
+    assert len(server.created_reviews) == 1
+    # B ran once and was not re-run for the publication retry.
+    assert len(runner.requests) == 1
+
+
+def test_executor_diff_too_large_publishes_partial_review(tmp_path: Path) -> None:
+    """AC-12 end to end: over-cap diff -> one COMMENT partial review, B skipped."""
+    from app.worker import ExecutionStatus
+
+    server = _Server()
+    runner = _ExecutorRunner(valid_response())
+    context = _executor_context(tmp_path, partial_review_reason="diff_too_large")
+
+    result = _run_executor(server, runner, context, settings=_settings_with_run_root(tmp_path))
+
+    assert result.status is ExecutionStatus.PUBLISHED
+    assert result.review_complete is False
+    assert result.incomplete_reason == "diff_too_large"
+    assert result.review_id == 777
+    assert runner.requests == []  # B never started
+    assert server.post_count() == 1
+
+    body = server.post_bodies[0]
+    assert body["event"] == "COMMENT"
+    assert body["commit_id"] == HEAD
+    assert body["comments"] == []  # summary-only, no invented findings
+    assert "analysis limit" in body["body"].lower()
+    # The summary is neutral: it does not describe or reference any code.
+    assert "src/app.py" not in body["body"]
+
+
+# --- AC-21: existing human CHANGES_REQUESTED review -------------------------
+
+
+def _changing_human_review(**overrides: Any) -> dict[str, Any]:
+    values: dict[str, Any] = {
+        "id": 321,
+        "commit_id": HEAD,
+        "body": "Please fix the failing path before merge.",
+        "state": "CHANGES_REQUESTED",
+        "user": {"login": "human-reviewer"},
+        "submitted_at": "2026-12-02T10:01:00Z",
+    }
+    values.update(overrides)
+    return _api_review(**values)
+
+
+def test_human_changes_requested_is_not_dismissed_and_only_comment_is_posted() -> None:
+    """AC-21: a human CHANGES_REQUESTED review coexists with our COMMENT review.
+
+    Our agent never dismisses the human review, never approves and never
+    requests changes: the published event is exactly ``COMMENT``.
+    """
+    human = _changing_human_review()
+    server = _Server(reviews=[human])
+
+    result = _publish(server)
+
+    assert result.status is PublicationStatus.PUBLISHED
+    assert result.existing_review is False
+    # Exactly one POST, and it is a COMMENT review with the expected body.
+    assert server.post_count() == 1
+    body = server.post_bodies[0]
+    assert body["event"] == "COMMENT"
+    assert body["body"] == SUMMARY
+    # No dismiss/approve/request-changes call was made against any path.
+    lowered_paths = [path.lower() for _method, path in server.calls]
+    assert not any("dismiss" in path for path in lowered_paths)
+    assert not any("approve" in path for path in lowered_paths)
+    assert not any("requested_reviewers" in path for path in lowered_paths)
+    # The human review object is untouched: still present, still CHANGES_REQUESTED.
+    assert server.reviews == [human]
+    assert server.reviews[0]["state"] == "CHANGES_REQUESTED"
+
+
+def test_publisher_source_never_dismisses_or_requests_changes() -> None:
+    """AC-21 structural guard: no dismiss / REQUEST_CHANGES / approve in app/."""
+    app_dir = Path(__file__).resolve().parents[1] / "app"
+    offenders: list[str] = []
+    for source in app_dir.glob("*.py"):
+        text = source.read_text(encoding="utf-8")
+        for needle in ("dismiss", "REQUEST_CHANGES", '"APPROVE"', "'APPROVE'"):
+            if needle in text:
+                offenders.append(f"{source.name}:{needle}")
+    assert offenders == [], offenders
+
+
+def test_worker_502_after_create_publishes_run_without_duplicate(
+    postgres_database: Any,
+    tmp_path: Path,
+) -> None:
+    """AC-10 end to end through the worker: 502 after create -> run published.
+
+    The worker prepares a normal run, the real executor/publisher POST a review
+    that the fake GitHub server accepts but answers 502 to. The publication
+    retry (B is never re-run) calls ``list_reviews``, finds the already-created
+    review and marks the run ``published`` with ``existing_review=True`` and a
+    single POST on the wire.
+    """
+    from uuid import uuid4
+
+    from app.db import create_engine, create_session_factory
+    from app.executor import ReviewExecutor
+    from app.models import JobStatus, RunStatus
+    from app.worker import Worker, WorkerOutcome
+
+    from tests.db_helpers import execute, fetch_all
+
+    database_url = postgres_database()
+    now = datetime.now(UTC)
+    server = _Server(
+        post_502_after_create=True,
+        created_submitted_at=now.isoformat().replace("+00:00", "Z"),
+    )
+
+    job_id = uuid4()
+    execute(
+        database_url,
+        """
+        INSERT INTO jobs (
+            id, dedup_key, repo_full_name, pr_number, head_sha, purpose, trigger,
+            status, available_at, transient_attempts, created_at, updated_at
+        )
+        VALUES (
+            :id, :dedup_key, :repo, :pr, :head, 'review', 'webhook',
+            'queued', :available, 0, :now, :now
+        )
+        """,
+        {
+            "id": job_id,
+            "dedup_key": f"seed#{job_id}",
+            "repo": REPO,
+            "pr": PR,
+            "head": HEAD,
+            "available": now - timedelta(seconds=1),
+            "now": now,
+        },
+    )
+
+    settings = load_settings(
+        {
+            "GITHUB_PAT": TOKEN,
+            "ALLOWLIST_REPOS": REPO,
+            "DATABASE_URL": database_url,
+            "RUN_ROOT": str(tmp_path / "runs"),
+            "MAX_TRANSIENT_RETRIES": "2",
+        }
+    )
+
+    class _PrepGitHub:
+        """Worker preparation GitHub double: PR, diff and comments only."""
+
+        def __init__(self) -> None:
+            from app.github import PullRequestInfo
+
+            self.pr = PullRequestInfo(
+                repo_full_name=REPO,
+                number=PR,
+                head_sha=HEAD,
+                head_ref="feature",
+                base_ref="main",
+                base_sha=OLD_HEAD,
+                state="open",
+                draft=False,
+                merged=False,
+                title="Add publisher",
+                body="PR body",
+                author_login="borissmorodin",
+                html_url=f"https://github.com/{REPO}/pull/{PR}",
+                additions=3,
+                deletions=1,
+                changed_files=2,
+            )
+
+        async def get_pull_request(self, repo_full_name: str, pr_number: int) -> Any:
+            return self.pr
+
+        async def get_pull_request_diff(self, repo_full_name: str, pr_number: int) -> bytes:
+            return diff_text().encode("utf-8")
+
+        async def list_review_comments(self, repo_full_name: str, pr_number: int) -> list[Any]:
+            return []
+
+    class _PrepCheckout:
+        def __init__(self) -> None:
+            self.root = tmp_path / "runs"
+
+        def _paths(self, run_id: Any) -> Any:
+            from app.checkout import RunPaths
+
+            run_dir = self.root / str(run_id)
+            return RunPaths(
+                run_dir=run_dir,
+                repo_dir=run_dir / "repo",
+                input_dir=run_dir / "input",
+                tmp_dir=run_dir / "tmp",
+                home_dir=run_dir / "home",
+            )
+
+        def paths(self, run_id: Any) -> Any:
+            return self._paths(run_id)
+
+        def free_bytes(self) -> int | None:
+            return 10 * 1024 * 1024 * 1024
+
+        async def prepare(self, *, run_id: Any, repo_full_name: str, head_sha: str) -> Any:
+            paths = self._paths(run_id)
+            paths.repo_dir.mkdir(parents=True, exist_ok=True)
+            paths.input_dir.mkdir(parents=True, exist_ok=True)
+            return paths
+
+        async def write_inputs(
+            self, run_id: Any, *, task: Any, pr: Any, diff: bytes, comments: Any
+        ) -> None:
+            paths = self._paths(run_id)
+            paths.input_dir.mkdir(parents=True, exist_ok=True)
+            (paths.input_dir / "task.json").write_text(json.dumps(task), encoding="utf-8")
+            (paths.input_dir / "pr.json").write_text(json.dumps(pr), encoding="utf-8")
+            (paths.input_dir / "comments.json").write_text(json.dumps(comments), encoding="utf-8")
+            (paths.input_dir / "diff.patch").write_bytes(diff)
+
+        async def lock_down(self, run_id: Any) -> None:
+            return None
+
+        async def status_porcelain(self, run_id: Any) -> str:
+            return ""
+
+        async def cleanup(self, run_id: Any) -> None:
+            return None
+
+        async def cleanup_stale(self, *, active_run_ids: Any, older_than: Any = None) -> list[Any]:
+            return []
+
+        async def local_diff(self, **kwargs: Any) -> bytes:
+            return b""
+
+    async def _scenario() -> Any:
+        engine = create_engine(settings)
+        try:
+            factory = create_session_factory(engine)
+            async_client = httpx.AsyncClient(transport=httpx.MockTransport(server))
+            client = GitHubClient(settings, client=async_client)
+            publisher = Publisher(settings, client, clock=CLOCK)
+            runner = _ExecutorRunner(valid_response())
+            executor = ReviewExecutor(
+                settings,
+                runner,
+                publisher,
+                artifact_dir=tmp_path / "artifacts",
+                sleep=lambda _delay: asyncio.sleep(0),
+            )
+            worker = Worker(
+                factory,
+                settings,
+                github=_PrepGitHub(),
+                checkout=_PrepCheckout(),
+                executor=executor,
+            )
+            try:
+                return await worker.process_next()
+            finally:
+                await client.aclose()
+                await async_client.aclose()
+        finally:
+            await engine.dispose()
+
+    result = asyncio.run(_scenario())
+
+    assert result.outcome is WorkerOutcome.COMPLETED
+    runs = fetch_all(
+        database_url,
+        "SELECT status, review_id, review_complete, incomplete_reason FROM runs WHERE job_id = :id",
+        {"id": job_id},
+    )
+    assert len(runs) == 1
+    assert runs[0]["status"] == RunStatus.PUBLISHED.value
+    assert runs[0]["review_id"] == 777
+    assert runs[0]["review_complete"] is True
+    jobs = fetch_all(database_url, "SELECT status FROM jobs WHERE id = :id", {"id": job_id})
+    assert jobs[0]["status"] == JobStatus.DONE.value
+    # One review created, zero duplicates.
+    assert server.post_count() == 1
+    assert len(server.created_reviews) == 1
+
+
+def test_b_signal_diff_too_large_is_published_as_partial_comment() -> None:
+    """AC-12 (B signal): B may itself report diff_too_large; it is published.
+
+    This is the second half of AC-12: when B returns a valid partial review
+    with ``incomplete_reason=diff_too_large``, the publisher must publish it as
+    a ``COMMENT`` review with ``review_complete=false`` and the B explanation
+    unchanged (not as a run failure).
+    """
+    summary = "The diff is too large to analyse fully; only the first files were checked."
+    server = _Server()
+
+    result = _publish(
+        server,
+        _request(
+            review=_review(
+                summary=summary,
+                review_complete=False,
+                incomplete_reason="diff_too_large",
+                findings=[],
+            )
+        ),
+    )
+
+    assert result.status is PublicationStatus.PUBLISHED
+    assert result.review_complete is False
+    assert result.incomplete_reason is not None
+    assert result.incomplete_reason.value == "diff_too_large"
+    assert result.summary_only is True
+    assert server.post_count() == 1
+    payload = server.post_bodies[0]
+    assert payload["event"] == "COMMENT"
+    assert payload["body"] == summary
+    assert payload["comments"] == []

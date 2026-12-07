@@ -392,7 +392,7 @@ def _known_secret_values(settings: Settings | None) -> tuple[str, ...]:
     for secret in (
         settings.github_pat,
         settings.github_webhook_secret,
-        settings.alfagen_api_key,
+        settings.provider_api_key,
         settings.database_url,
     ):
         if secret is None:

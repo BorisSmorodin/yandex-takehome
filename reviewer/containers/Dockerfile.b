@@ -37,7 +37,8 @@ WORKDIR /workspace
 USER reviewer
 
 # The entrypoint sources the fixed isolation env (b-env.sh), rejects C secrets
-# and executes the pinned headless command:
+# and executes the pinned headless command. The model reference is built from
+# PROVIDER_NAME/PROVIDER_MODEL at runtime (D-163), not baked in:
 #   opencode run --standalone --format json --agent review-orchestrator \
-#     --model alfagen/VIP-EVC-DeepSeek-V4.1-Flash --auto <prompt>
+#     --model "$PROVIDER_NAME/$PROVIDER_MODEL" --auto <prompt>
 ENTRYPOINT ["/usr/local/bin/reviewer-b-entrypoint.sh"]

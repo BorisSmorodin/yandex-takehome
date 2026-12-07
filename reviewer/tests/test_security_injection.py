@@ -128,8 +128,8 @@ def _settings(tmp_path: Path, *, ca: Path | None = None) -> Settings:
         "RUN_ROOT": str(tmp_path / "runs"),
         "OPENCODE_CONFIG_DIR": str(_config_dir(tmp_path)),
         "OPENCODE_IMAGE": "reviewer-b:2.4.2",
-        "ALFAGEN_BASE_URL": BASE_URL,
-        "ALFAGEN_API_KEY": API_KEY,
+        "PROVIDER_BASE_URL": BASE_URL,
+        "PROVIDER_API_KEY": API_KEY,
         "GITHUB_PAT": PAT,
         "B_TIMEOUT_SECONDS": "5",
         "RUN_TIMEOUT_SECONDS": "10",
@@ -330,7 +330,12 @@ def test_b_environment_never_carries_pr_text(tmp_path: Path) -> None:
     spec, _ = _container_spec(settings, request)
 
     # Only the provider contract (and optional TLS) may be present.
-    assert set(spec.environment) == {"ALFAGEN_BASE_URL", "ALFAGEN_API_KEY"}
+    assert set(spec.environment) == {
+        "PROVIDER_NAME",
+        "PROVIDER_MODEL",
+        "PROVIDER_BASE_URL",
+        "PROVIDER_API_KEY",
+    }
     rendered = "\n".join(spec.environment.values())
     for value in SURFACES.values():
         assert value["payload"] not in rendered

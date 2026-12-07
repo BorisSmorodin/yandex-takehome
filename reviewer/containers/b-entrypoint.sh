@@ -15,8 +15,13 @@ SCRIPT_DIR=$(CDPATH= cd "$(dirname "$0")" && pwd)
 . "$SCRIPT_DIR/b-env.sh"
 
 # Fail closed if a C-only secret leaked into the B environment. B must never
-# have GitHub credentials, the database URL or the webhook secret.
-for name in GITHUB_PAT GITHUB_TOKEN GH_TOKEN DATABASE_URL GITHUB_WEBHOOK_SECRET; do
+# have GitHub credentials, the database URL or the webhook secret. The legacy
+# ``ALFAGEN_*`` provider names are guarded too: after the D-163 rename to
+# ``PROVIDER_*`` their appearance in B means a stale/misconfigured caller, so
+# the run fails closed instead of silently ignoring them.
+for name in \
+    GITHUB_PAT GITHUB_TOKEN GH_TOKEN DATABASE_URL GITHUB_WEBHOOK_SECRET \
+    ALFAGEN_BASE_URL ALFAGEN_API_KEY; do
     eval "value=\${$name:-}"
     if [ -n "$value" ]; then
         echo "refusing to start B: forbidden environment variable $name is set" >&2
@@ -31,8 +36,10 @@ if [ -n "${OPENCODE_CONFIG:-}" ] || [ -n "${OPENCODE_CONFIG_CONTENT:-}" ]; then
     exit 1
 fi
 
-: "${ALFAGEN_BASE_URL:?ALFAGEN_BASE_URL is required in B}"
-: "${ALFAGEN_API_KEY:?ALFAGEN_API_KEY is required in B}"
+# Provider contract (D-163): PROVIDER_NAME/PROVIDER_MODEL/PROVIDER_BASE_URL/
+# PROVIDER_API_KEY are required. The check lives in b-env.sh and prints only
+# the variable name, never the value.
+b_require_provider_env
 
 if [ "$#" -eq 0 ]; then
     echo "usage: opencode-b <review prompt or runner arguments>" >&2
@@ -68,6 +75,6 @@ exec opencode run \
     --standalone \
     --format json \
     --agent review-orchestrator \
-    --model alfagen/VIP-EVC-DeepSeek-V4.1-Flash \
+    --model "${PROVIDER_NAME}/${PROVIDER_MODEL}" \
     --auto \
     "$@"

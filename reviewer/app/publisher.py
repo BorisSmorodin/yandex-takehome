@@ -737,7 +737,7 @@ class Publisher:
     def _secret_values(self) -> tuple[str, ...]:
         """Configured secret values, used only to scrub error fields (never logged)."""
         values: list[str] = []
-        for secret in (self._settings.github_pat, self._settings.alfagen_api_key):
+        for secret in (self._settings.github_pat, self._settings.provider_api_key):
             if secret is None:
                 continue
             value = secret.get_secret_value()

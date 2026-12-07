@@ -86,15 +86,16 @@ host bind `REVIEWER_CONFIG_HOST_PATH` (обычно абсолютный `review
 | `DATABASE_URL` | да | да | да |
 | `GITHUB_PAT` | да (webhook process) | да (checkout/publish) | да (только GET) |
 | `GITHUB_WEBHOOK_SECRET` | да | нет | нет |
-| `ALFAGEN_BASE_URL` / `ALFAGEN_API_KEY` | нет | да (передаёт в B) | нет |
+| `PROVIDER_NAME` / `PROVIDER_MODEL` / `PROVIDER_BASE_URL` / `PROVIDER_API_KEY` | нет | да (передаёт в B) | нет |
 | `OPENCODE_*`, `B_*` | нет | да | нет |
 | `RUN_ROOT_HOST_PATH`, `REVIEWER_CONFIG_HOST_PATH`, `B_CA_CERT_HOST_PATH`, `B_CA_CERT_CONTAINER_PATH` | нет | да (host bind / preflight) | нет |
 | Docker socket + `DOCKER_GID` | нет | да (D-079/F-2) | нет |
 
-B получает только `ALFAGEN_BASE_URL`/`ALFAGEN_API_KEY` (плюс TLS-переменные
-при заданном внутреннем CA); PAT, `DATABASE_URL` и webhook secret в B не
-попадают. `ALFAGEN_API_KEY` есть у worker-а, чтобы
-инжектировать его в B, и не пишется в логи C.
+B получает только `PROVIDER_NAME`/`PROVIDER_MODEL`/`PROVIDER_BASE_URL`/
+`PROVIDER_API_KEY` (плюс TLS-переменные при заданном внутреннем CA); PAT,
+`DATABASE_URL`, webhook secret и устаревшие `ALFAGEN_*` в B не попадают
+(последнее — fail closed в entrypoint). `PROVIDER_API_KEY` есть у worker-а,
+чтобы инжектировать его в B, и не пишется в логи C.
 
 ## Переменные
 
@@ -147,13 +148,13 @@ B получает только `ALFAGEN_BASE_URL`/`ALFAGEN_API_KEY` (плюс T
   `POLL_BOOTSTRAP_WINDOW_MINUTES`, `POLL_MAX_PRS_PER_REPO` передаются в
   `poller` из общего C env. Отдельного `POLLING_ENABLED` нет.
 
-B-переменные (`ALFAGEN_BASE_URL`, `ALFAGEN_API_KEY`, `OPENCODE_IMAGE`,
-`OPENCODE_*`, `B_PROVIDER_NETWORK`, `B_CPU_LIMIT`, `B_MEMORY_LIMIT`,
-`B_PIDS_LIMIT`, `B_TMPFS_SIZE`, `B_TIMEOUT_SECONDS`) получает только сервис
-`worker` (T-9), чтобы запустить ephemeral B (T-6). API их не видит.
-`ALFAGEN_BASE_URL` и `ALFAGEN_API_KEY` в `.env.example` пустые: реальные
-значения задаются локально или в secret store; внутренний URL в репозиторий не
-добавляется.
+B-переменные (`PROVIDER_NAME`, `PROVIDER_MODEL`, `PROVIDER_BASE_URL`,
+`PROVIDER_API_KEY`, `OPENCODE_IMAGE`, `OPENCODE_*`, `B_PROVIDER_NETWORK`,
+`B_CPU_LIMIT`, `B_MEMORY_LIMIT`, `B_PIDS_LIMIT`, `B_TMPFS_SIZE`,
+`B_TIMEOUT_SECONDS`) получает только сервис `worker` (T-9), чтобы запустить
+ephemeral B (T-6). API их не видит. `PROVIDER_BASE_URL` и `PROVIDER_API_KEY` в
+`.env.example` пустые: реальные значения задаются локально или в secret store;
+внутренний URL в репозиторий не добавляется.
 
 ## B: ephemeral review container (T-5/T-6)
 
@@ -178,13 +179,12 @@ Reference-запуск (пути run-root подставьте свои):
 RUN_ID="$(uuidgen | tr '[:upper:]' '[:lower:]')"
 RUN_ROOT="${RUN_ROOT:-$PWD/runs}"
 
-# B is not a Compose service; create its dedicated internal network once. The
-# runner (`app.docker_client.ensure_network`) creates it as `--internal` too;
-# an internal network has no gateway to the host/Internet, so B can only reach
-# a provider proxy/sidecar attached to the same network (spec §10.1/§11.2).
-# A plain (non-internal) network gives B unbounded egress and is refused by the
-# runner (`runner_network_insecure`).
-docker network create --internal reviewer-provider 2>/dev/null || true
+# B is not a Compose service. The runner (`app.docker_client.ensure_network`)
+# creates its dedicated bridge network if missing (D-162: egress is not
+# restricted, `--internal` is NOT required). B is attached only to this network,
+# so the C control network (app/PostgreSQL) is not reachable. Create it once for
+# a manual run; a pre-existing network is reused.
+docker network create reviewer-provider 2>/dev/null || true
 
 docker run --rm \
   --name "reviewer-b-$RUN_ID" \
@@ -201,8 +201,10 @@ docker run --rm \
   -v "$RUN_ROOT/$RUN_ID/repo:/workspace/repo:ro" \
   -v "$RUN_ROOT/$RUN_ID/input:/workspace/input:ro" \
   -v "$PWD/agent:/opt/reviewer/config:ro" \
-  -e ALFAGEN_BASE_URL \
-  -e ALFAGEN_API_KEY \
+  -e PROVIDER_NAME \
+  -e PROVIDER_MODEL \
+  -e PROVIDER_BASE_URL \
+  -e PROVIDER_API_KEY \
   reviewer-b:2.4.2 \
   "Review the pull request described in /workspace/input/task.json."
 ```
@@ -213,25 +215,27 @@ docker run --rm \
   `B_CA_CERT_HOST_PATH` добавляется четвёртый read-only mount `ca.pem`
   (source — host path, preflight проверяет container path); `/tmp` — tmpfs с
   ограничением (default `512m`); корневая ФС read-only.
-- **Секреты:** только `ALFAGEN_BASE_URL`/`ALFAGEN_API_KEY` в env (плюс
-  `NODE_EXTRA_CA_CERTS`/`SSL_CERT_FILE` при заданном CA). Entrypoint
-  отказывается стартовать, если выставлены `GITHUB_PAT`, `GITHUB_TOKEN`,
-  `GH_TOKEN`, `DATABASE_URL`, `GITHUB_WEBHOOK_SECRET`, `OPENCODE_CONFIG` или
-  `OPENCODE_CONFIG_CONTENT`, а также если объявленный CA-файл не читается.
+- **Секреты:** только `PROVIDER_NAME`/`PROVIDER_MODEL`/`PROVIDER_BASE_URL`/
+  `PROVIDER_API_KEY` в env (плюс `NODE_EXTRA_CA_CERTS`/`SSL_CERT_FILE` при
+  заданном CA). Entrypoint отказывается стартовать, если выставлены
+  `GITHUB_PAT`, `GITHUB_TOKEN`, `GH_TOKEN`, `DATABASE_URL`,
+  `GITHUB_WEBHOOK_SECRET`, устаревшие `ALFAGEN_BASE_URL`/`ALFAGEN_API_KEY`,
+  `OPENCODE_CONFIG` или `OPENCODE_CONFIG_CONTENT`, а также если объявленный
+  CA-файл не читается.
 - **Фиксированная изоляция:** `b-env.sh` принудительно выставляет
   `HOME=/tmp/home`, `OPENCODE_CONFIG_DIR=/opt/reviewer/config`,
   `OPENCODE_DISABLE_PROJECT_CONFIG=1`, `OPENCODE_DISABLE_CLAUDE_CODE=1`,
   `OPENCODE_DB=/tmp/opencode/opencode.db`; значения из `docker run -e` не
   могут это ослабить.
-- **Сеть:** B подключается только к сети `reviewer-provider`, не к default
-  control network (app/PostgreSQL). Сеть создаётся deployment-ом или T-6
-  (`ensure_network`) как **`--internal`**: у неё нет gateway наружу, поэтому B
-  не имеет egress в интернет. Доступ к провайдеру даёт sidecar/proxy на той же
-  internal-сети (рекомендуется) либо осознанное отступление с принятым риском
-  (`DockerNetworkConfigError`/`runner_network_insecure` на небезопасной сети —
-  fail closed, D-157). Egress-allowlist проверяет T-18: детерминированные тесты
-  (`internal=true`, отказ на `Internal=false`) и `manual`-probe на реальном
-  демоне.
+- **Сеть (D-162):** B подключается только к dedicated bridge-сети
+  `reviewer-provider`, не к default control network (app/PostgreSQL). Сеть
+  создаётся deployment-ом или T-6 (`ensure_network`) как обычная **bridge**-сеть
+  (без `--internal`): control-network недоступна, но egress наружу **не**
+  ограничивается. Остаточный риск (компрометация рантайма B + exfiltration)
+  принят в D-162 и компенсируется отсутствием сетевых инструментов у B и
+  pinned-дайджестом образа. Тесты детерминированно проверяют, что сеть
+  создаётся как bridge и `internal` не требуется; `manual`-probe на реальном
+  демоне подтверждает изоляцию от control-network.
 - **Ресурсы:** pids 256, memory 2 GB, CPU 2, tmpfs 512 MB (spec §11.2).
 - **Версия:** официальный `ghcr.io/anomalyco/opencode:2.4.2` запинен по
   multi-arch index digest
@@ -333,11 +337,13 @@ OpenSSL-клиентов заменяет стандартный bundle. Есл�
 - проверяет продуктовый config (`OPENCODE_CONFIG_DIR/opencode.jsonc`), `repo`/
   `input` и все четыре input-файла (`task.json`, `pr.json`, `diff.patch`,
   `comments.json`) до создания контейнера;
-- создаёт/проверяет dedicated сеть `B_PROVIDER_NETWORK`; default bridge,
-  `host`, `none` и Compose `*_default` отклоняются конфигом;
+- создаёт обычную dedicated bridge-сеть `B_PROVIDER_NETWORK` (D-162: egress не
+  ограничен, `internal` не требуется); default bridge, `host`, `none` и Compose
+  `*_default` отклоняются конфигом; control-network B недоступна;
 - удаляет stale-контейнеры с тем же label `reviewer-run` перед созданием;
-- передаёт только env `ALFAGEN_BASE_URL`/`ALFAGEN_API_KEY` (плюс
-  `NODE_EXTRA_CA_CERTS`/`SSL_CERT_FILE` при заданном `B_CA_CERT_HOST_PATH`) и
+- передаёт только env `PROVIDER_NAME`/`PROVIDER_MODEL`/`PROVIDER_BASE_URL`/
+  `PROVIDER_API_KEY` (плюс `NODE_EXTRA_CA_CERTS`/`SSL_CERT_FILE` при заданном
+  `B_CA_CERT_HOST_PATH`) и
   `use_config_proxy=False`, поэтому proxy-переменные из `DOCKER_CONFIG` не
   попадают в B; статический prompt не содержит title/body/diff PR;
 - ограничивает B `B_TIMEOUT_SECONDS` (default 3300); override и
@@ -394,10 +400,13 @@ C app = компрометация host. Риск принят пользова�
 Обязательные митигации на следующие задачи:
 
 - B не получает Docker socket, PAT, `DATABASE_URL`, webhook secret и host FS;
-- B — non-root, read-only rootfs, egress только к provider;
+- B — non-root, read-only rootfs, только выделенная bridge-сеть
+  `reviewer-provider` (control-network недоступна; egress наружу не ограничен,
+  D-162, остаточный риск принят);
 - run-root монтируется в C app и Docker daemon по одному пути; B видит только
   подкаталоги своего run;
-- T-5/T-18 проверяют отсутствие socket/host FS у B и egress allowlist.
+- T-5/T-18 проверяют отсутствие socket/host FS у B и изоляцию от
+  control-network (не доступ к провайдеру как allowlist — D-162).
 
 T-5 реализовал B-образ и entrypoint с fail-closed проверкой env; T-6 добавил
 runner `app.runner` (создание/старт/ожидание/логи/stop/timeout/remove) и

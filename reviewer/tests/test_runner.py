@@ -11,7 +11,7 @@ from uuid import uuid4
 import pytest
 from app.checkout import RunPaths
 from app.config import Settings, load_settings
-from app.docker_client import DockerClientError, DockerNetworkConfigError
+from app.docker_client import DockerClientError
 from app.jsonl import RunnerErrorKind
 from app.runner import (
     B_CA_TARGET,
@@ -58,8 +58,8 @@ def _settings(tmp_path: Path, config_dir: Path, **overrides: str) -> Settings:
         "RUN_ROOT": str(tmp_path / "runs"),
         "OPENCODE_CONFIG_DIR": str(config_dir),
         "OPENCODE_IMAGE": "reviewer-b:2.4.2",
-        "ALFAGEN_BASE_URL": BASE_URL,
-        "ALFAGEN_API_KEY": API_KEY,
+        "PROVIDER_BASE_URL": BASE_URL,
+        "PROVIDER_API_KEY": API_KEY,
         "GITHUB_PAT": PAT,
         "GITHUB_WEBHOOK_SECRET": WEBHOOK_SECRET,
         "DATABASE_URL": DB_URL,
@@ -186,8 +186,10 @@ def test_success_builds_the_hardened_container_spec(tmp_path: Path) -> None:
     assert spec.name == f"reviewer-b-{request.run_id}"
     assert spec.command == (REVIEW_PROMPT,)
     assert spec.environment == {
-        "ALFAGEN_BASE_URL": BASE_URL,
-        "ALFAGEN_API_KEY": API_KEY,
+        "PROVIDER_NAME": "alfagen",
+        "PROVIDER_MODEL": "VIP-EVC-DeepSeek-V4.1-Flash",
+        "PROVIDER_BASE_URL": BASE_URL,
+        "PROVIDER_API_KEY": API_KEY,
     }
     assert spec.labels == {
         LABEL_RUN: str(request.run_id),
@@ -311,8 +313,10 @@ def test_internal_ca_adds_read_only_mount_and_tls_env(tmp_path: Path) -> None:
     assert result.ok is True
     spec = fake.specs[0]
     assert spec.environment == {
-        "ALFAGEN_BASE_URL": BASE_URL,
-        "ALFAGEN_API_KEY": API_KEY,
+        "PROVIDER_NAME": "alfagen",
+        "PROVIDER_MODEL": "VIP-EVC-DeepSeek-V4.1-Flash",
+        "PROVIDER_BASE_URL": BASE_URL,
+        "PROVIDER_API_KEY": API_KEY,
         "NODE_EXTRA_CA_CERTS": B_CA_TARGET,
         "SSL_CERT_FILE": B_CA_TARGET,
     }
@@ -578,8 +582,10 @@ def test_without_internal_ca_keeps_three_mounts_and_two_env(tmp_path: Path) -> N
         B_CONFIG_TARGET,
     ]
     assert spec.environment == {
-        "ALFAGEN_BASE_URL": BASE_URL,
-        "ALFAGEN_API_KEY": API_KEY,
+        "PROVIDER_NAME": "alfagen",
+        "PROVIDER_MODEL": "VIP-EVC-DeepSeek-V4.1-Flash",
+        "PROVIDER_BASE_URL": BASE_URL,
+        "PROVIDER_API_KEY": API_KEY,
     }
 
 
@@ -676,7 +682,13 @@ def test_docker_unavailable_on_image_check_fails_closed(tmp_path: Path) -> None:
     assert fake.created == 0
 
 
-def test_network_failure_fails_closed_before_create(tmp_path: Path) -> None:
+def test_network_failure_keeps_b_off_a_missing_network(tmp_path: Path) -> None:
+    """D-162: a plain bridge is fine; a network that cannot be ensured is transient.
+
+    The egress restriction was removed, so there is no ``internal`` check any
+    more. A failure to create/find the network at all is a transient Docker
+    problem, not a policy rejection: B is still never created.
+    """
     settings = _settings(tmp_path, _make_config(tmp_path))
     request = _request(tmp_path)
     fake = FakeDockerClient(network_error=DockerClientError("network missing"))
@@ -689,28 +701,7 @@ def test_network_failure_fails_closed_before_create(tmp_path: Path) -> None:
     assert fake.created == 0
 
 
-def test_insecure_provider_network_fails_closed_without_retry(tmp_path: Path) -> None:
-    """A non-internal provider network is a config error, not a transient one.
-
-    F-1: ``ensure_network`` raises ``DockerNetworkConfigError`` when the network
-    has unbounded egress. The runner must stop before create and never retry
-    (a retry would reuse the same unsafe network).
-    """
-    settings = _settings(tmp_path, _make_config(tmp_path))
-    request = _request(tmp_path)
-    fake = FakeDockerClient(
-        network_error=DockerNetworkConfigError("network 'reviewer-provider' is not internal")
-    )
-
-    result = _run(settings, fake, request)
-
-    assert result.error_code == "runner_network_insecure"
-    assert result.error_kind is RunnerErrorKind.CONFIG
-    assert result.retryable is False
-    assert fake.created == 0
-
-
-@pytest.mark.parametrize("missing", ["ALFAGEN_BASE_URL", "ALFAGEN_API_KEY"])
+@pytest.mark.parametrize("missing", ["PROVIDER_BASE_URL", "PROVIDER_API_KEY"])
 def test_missing_provider_credentials_fail_closed(tmp_path: Path, missing: str) -> None:
     settings = _settings(tmp_path, _make_config(tmp_path), **{missing: ""})
     request = _request(tmp_path)
@@ -723,6 +714,123 @@ def test_missing_provider_credentials_fail_closed(tmp_path: Path, missing: str) 
     assert result.retryable is False
     assert fake.image_calls == []
     assert fake.created == 0
+
+
+def test_runner_attaches_b_to_a_plain_dedicated_bridge(tmp_path: Path) -> None:
+    """D-162: B is attached to a dedicated bridge; ``internal`` is not required.
+
+    The runner only ensures the configured network name and hands B a spec on
+    that network; the removed egress restriction is covered in
+    ``test_docker_client``.
+    """
+    settings = _settings(tmp_path, _make_config(tmp_path))
+    request = _request(tmp_path)
+    fake = FakeDockerClient(container=FakeContainer(stdout=SUCCESS_STDOUT, exit_code=0))
+
+    result = _run(settings, fake, request)
+
+    assert result.ok is True
+    assert fake.network_calls == [settings.b_provider_network]
+    assert fake.specs[0].network == settings.b_provider_network
+    assert fake.specs[0].network not in {"bridge", "host", "none"}
+
+
+def test_provider_switch_changes_b_environment_and_model(tmp_path: Path) -> None:
+    """D-163: switching provider changes B's env and the derived model only."""
+    settings = _settings(
+        tmp_path,
+        _make_config(tmp_path),
+        PROVIDER_NAME="acme",
+        PROVIDER_MODEL="acme-chat-9",
+        PROVIDER_BASE_URL="https://acme.example.invalid/v1",
+        PROVIDER_API_KEY="test-only-acme-key",
+    )
+    request = _request(tmp_path)
+    fake = FakeDockerClient(container=FakeContainer(stdout=SUCCESS_STDOUT, exit_code=0))
+
+    result = _run(settings, fake, request)
+
+    assert result.ok is True
+    spec = fake.specs[0]
+    assert spec.environment == {
+        "PROVIDER_NAME": "acme",
+        "PROVIDER_MODEL": "acme-chat-9",
+        "PROVIDER_BASE_URL": "https://acme.example.invalid/v1",
+        "PROVIDER_API_KEY": "test-only-acme-key",
+    }
+    assert settings.opencode_model == "acme/acme-chat-9"
+    # No key or base URL ever becomes argv.
+    rendered = " ".join(spec.command)
+    assert "test-only-acme-key" not in rendered
+    assert "acme.example.invalid" not in rendered
+
+
+def test_provider_api_key_is_not_logged(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    key = "test-only-provider-secret-do-not-log"
+    settings = _settings(tmp_path, _make_config(tmp_path), PROVIDER_API_KEY=key)
+    request = _request(tmp_path)
+    stderr = f"auth failed for key {key}".encode()
+    fake = FakeDockerClient(container=FakeContainer(stdout=AUTH_STDOUT, stderr=stderr, exit_code=1))
+    caplog.set_level(logging.DEBUG)
+
+    result = _run(settings, fake, request)
+
+    assert result.error_code == "provider_auth"
+    assert key not in caplog.text
+    assert key not in (result.stderr or "")
+    assert key not in (result.error_message or "")
+
+
+@pytest.mark.parametrize(
+    "forbidden_var",
+    ["ALFAGEN_BASE_URL", "ALFAGEN_API_KEY", "GITHUB_PAT", "DATABASE_URL"],
+)
+def test_entrypoint_guard_failure_is_a_config_error_without_retry(
+    tmp_path: Path,
+    forbidden_var: str,
+) -> None:
+    """D-166 (MAJOR): the B guard exits non-zero with a stable marker.
+
+    A forbidden/legacy variable makes ``b-entrypoint.sh`` print
+    ``refusing to start B: ...`` and ``exit 1`` before OpenCode starts. That is
+    a configuration error (spec §7.2/§13): ``runner_config_invalid``, CONFIG,
+    ``retryable=False`` — never a retryable ``opencode_exit``. The same marker
+    covers every guarded variable, not only the legacy ``ALFAGEN_*``.
+    """
+    settings = _settings(tmp_path, _make_config(tmp_path))
+    request = _request(tmp_path)
+    stderr = (
+        f"refusing to start B: forbidden environment variable {forbidden_var} is set\n"
+    ).encode()
+    fake = FakeDockerClient(container=FakeContainer(stdout=b"", stderr=stderr, exit_code=1))
+
+    result = _run(settings, fake, request)
+
+    assert result.error_code == "runner_config_invalid"
+    assert result.error_kind is RunnerErrorKind.CONFIG
+    assert result.retryable is False
+    # No retry loop: the container was created/started exactly once.
+    assert fake.created == 1
+    # The guard details never leak the value and the message stays path-free.
+    assert forbidden_var not in (result.error_message or "")
+    assert "refusing to start B" not in (result.error_message or "")
+
+
+def test_guard_marker_is_recognized_only_on_nonzero_exit(tmp_path: Path) -> None:
+    """A successful run whose stderr merely mentions the marker is not a failure."""
+    settings = _settings(tmp_path, _make_config(tmp_path))
+    request = _request(tmp_path)
+    fake = FakeDockerClient(
+        container=FakeContainer(
+            stdout=SUCCESS_STDOUT,
+            stderr=b"not refusing to start B: review log\n",
+            exit_code=0,
+        )
+    )
+
+    result = _run(settings, fake, request)
+
+    assert result.ok is True
 
 
 def test_missing_product_config_fails_closed(tmp_path: Path) -> None:

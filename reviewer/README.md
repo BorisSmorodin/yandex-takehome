@@ -107,10 +107,12 @@ docker compose --env-file containers/.env -f containers/compose.yaml up -d
 | `GITHUB_PAT` | C (api/worker/publisher) | никогда не передаётся в B |
 | `GITHUB_WEBHOOK_SECRET` | C (webhook) | HMAC, не передаётся в B |
 | `DATABASE_URL` | C | не передаётся в B |
-| `ALFAGEN_API_KEY` | C worker → B | только B env, не попадает в C-логи |
-| `ALFAGEN_BASE_URL` | C worker → B | endpoint из env; в репозитории пустой placeholder |
+| `PROVIDER_API_KEY` | C worker → B | generic OpenAI-compatible key; только B env, не попадает в C-логи |
+| `PROVIDER_BASE_URL` | C worker → B | endpoint из env; в репозитории пустой placeholder |
+| `PROVIDER_NAME` | C worker → B | provider key для OpenCode и первая половина `provider/model`; default `alfagen` |
+| `PROVIDER_MODEL` | C worker → B | имя модели; default `VIP-EVC-DeepSeek-V4.1-Flash`; ref = `PROVIDER_NAME/PROVIDER_MODEL` |
 | `OPENCODE_IMAGE` | C worker | built B image; default `reviewer-b:2.4.2` |
-| `B_PROVIDER_NETWORK` | C worker | dedicated provider bridge; default `reviewer-provider` |
+| `B_PROVIDER_NETWORK` | C worker | dedicated bridge (без control-network; egress не ограничен, D-162); default `reviewer-provider` |
 | `RUN_ROOT_HOST_PATH` | C worker (Compose) | абсолютный host run-root, bind в `/var/lib/reviewer/runs`; empty = `RUN_ROOT` |
 | `REVIEWER_CONFIG_HOST_PATH` | C worker (Compose) | абсолютный host `reviewer/agent`, bind в `/opt/reviewer/config`; empty = `OPENCODE_CONFIG_DIR` |
 | `B_CA_CERT_HOST_PATH` | C worker (Compose) | optional: абсолютный host-путь к PEM внутреннего CA (bind source для B); empty = только публичные корни |
@@ -246,7 +248,7 @@ Polling — страховочный live-канал W1 (D-078): если webhoo
 настроен, poller добирает PR и ставит те же `review` jobs, что и webhook.
 Процесс запускается отдельно: `python -m app.poller_entry` (Compose-сервис `poller`).
 Он **не запускает B**: в его окружении нет Docker socket, `RUN_ROOT`,
-`OPENCODE_*`, `ALFAGEN_*` и B-лимитов; код поллера только читает GitHub и
+`OPENCODE_*`, `PROVIDER_*` и B-лимитов; код поллера только читает GitHub и
 пишет строки очереди. PAT используется только для `GET`.
 
 Алгоритм на каждый allowlist-репозиторий (spec §4.2):
@@ -476,15 +478,16 @@ state, удаляет устаревшие данные по spec §10.6 (T-17, 
 
 ### Ограничения T-4/T-9
 
-- Runner T-6 и pipeline T-9 подключены к worker-у; без `ALFAGEN_*`, Docker или
+- Runner T-6 и pipeline T-9 подключены к worker-у; без `PROVIDER_*`, Docker или
   B-образа run завершается fail closed typed-кодом (`runner_config_invalid`,
   `runner_docker_unavailable`, `runner_image_missing`).
 - Diff берётся из GitHub API. Локальный `git diff base head` используется
   локальным dry-run-ом и покрыт тестами на bare-репозитории.
 - `comments.json` содержит только review comments (`GET .../pulls/{n}/comments`),
   не issue comments; этого достаточно для контекста MVP.
-- Ownership/сетевой egress B проверяются в T-5/T-18; T-4 гарантирует только
-  отсутствие PAT в checkout и read-only права.
+- Ownership/сетевая модель B (dedicated bridge, без control-network; egress не
+  ограничен, D-162) проверяется в T-5/T-18; T-4 гарантирует отсутствие PAT в
+  checkout и read-only права.
 
 ## B: agent config и контейнер (T-5)
 
@@ -496,7 +499,7 @@ state, удаляет устаревшие данные по spec §10.6 (T-17, 
 
 | Компонент | Поведение |
 |---|---|
-| `opencode.jsonc` | провайдер `alfagen`, модель `VIP-EVC-DeepSeek-V4.1-Flash`, fallback запрещён политикой `provider.use`; `ALFAGEN_BASE_URL`/`ALFAGEN_API_KEY` только из env |
+| `opencode.jsonc` | generic OpenAI-compatible провайдер из env (`PROVIDER_NAME`/`PROVIDER_MODEL`/`PROVIDER_BASE_URL`/`PROVIDER_API_KEY`), fallback запрещён политикой `provider.use` |
 | `review-orchestrator` | primary: читает input, запускает сабагентов, собирает единственный JSON-блок |
 | `review-context`, `review-security`, `review-style` | read-only subagents; не пишут JSON, не запускают вложенных сабагентов |
 | `review-output` skill | контракт review JSON v1: маркеры, поля, severity, caps 40/25, язык, tone |
@@ -510,13 +513,13 @@ Permissions по принципу «deny all, затем разрешить бе
 B-образ — `containers/Dockerfile.b`: официальный
 `ghcr.io/anomalyco/opencode:2.4.2@sha256:04c029de...`, non-root (uid 10002),
 read-only rootfs, tmpfs `/tmp`, entrypoint `opencode run --standalone --format
-json --agent review-orchestrator --model alfagen/VIP-EVC-DeepSeek-V4.1-Flash
+json --agent review-orchestrator --model "$PROVIDER_NAME/$PROVIDER_MODEL"
 --auto`. `containers/b-env.sh` принудительно фиксирует `HOME`,
 `OPENCODE_CONFIG_DIR`, `OPENCODE_DISABLE_PROJECT_CONFIG`,
 `OPENCODE_DISABLE_CLAUDE_CODE` и `OPENCODE_DB` до запуска OpenCode, поэтому
 `docker run -e` не может ослабить изоляцию. Entrypoint fail-closed отвергает
 `GITHUB_PAT`, `GITHUB_TOKEN`, `GH_TOKEN`, `DATABASE_URL`,
-`GITHUB_WEBHOOK_SECRET` и inline `OPENCODE_CONFIG*`. B не является сервисом
+`GITHUB_WEBHOOK_SECRET`, устаревшие `ALFAGEN_*` и inline `OPENCODE_CONFIG*`. B не является сервисом
 Compose: `app/runner.py` (T-6) запускает его ephemeral на один run с read-only
 mounts `repo`/`input`/`config`, tmpfs `/tmp` и только сетью
 `reviewer-provider`; worker подключён к runner-у в T-9. Reference-команда и
@@ -533,14 +536,49 @@ run_debug() {
     OPENCODE_CONFIG_DIR="$PWD/agent" \
     OPENCODE_DISABLE_PROJECT_CONFIG=1 \
     OPENCODE_DISABLE_CLAUDE_CODE=1 \
-    ALFAGEN_BASE_URL="https://alfagen.example.invalid/v1" \
-    ALFAGEN_API_KEY="test-only" \
+    PROVIDER_NAME="alfagen" \
+    PROVIDER_MODEL="VIP-EVC-DeepSeek-V4.1-Flash" \
+    PROVIDER_BASE_URL="https://alfagen.example.invalid/v1" \
+    PROVIDER_API_KEY="test-only" \
     opencode --standalone debug "$@"
 }
 
 run_debug config
 run_debug agents
 ```
+
+## Провайдер: как сменить (D-163)
+
+Любой OpenAI-compatible endpoint подключается без правки кода и без
+генерации конфига: OpenCode 2.4.2 подставляет `{env:...}` в `model`, в ключ
+`providers` и в ключ `models` файла `agent/opencode.jsonc` (подтверждено на
+2.4.2). Поэтому смена провайдера — это три переменные окружения:
+
+1. `PROVIDER_BASE_URL` — абсолютный `http(s)` URL OpenAI-compatible endpoint.
+2. `PROVIDER_API_KEY` — ключ провайдера (в secret store / `containers/.env`,
+   не в git).
+3. `PROVIDER_MODEL` — имя модели; при необходимости `PROVIDER_NAME` (ключ
+   провайдера в OpenCode, default `alfagen`).
+
+Ссылка на модель вычисляется как `<PROVIDER_NAME>/<PROVIDER_MODEL>`; runner
+кладёт все четыре переменные в env ephemeral B, entrypoint передаёт
+`--model "$PROVIDER_NAME/$PROVIDER_MODEL"`, а провайдер в `opencode.jsonc`
+читает base URL/ключ из env.
+
+Ограничения:
+
+- провайдер обязан быть **OpenAI-compatible** (пакет
+  `@opencode/ai/providers/openai-compatible`);
+- модель **pinned** именем (`PROVIDER_MODEL`), как и версия OpenCode и digest
+  образа B; `latest` и плавающие теги не используются;
+- **fallback выключен**: политика `provider.use` разрешает только
+  `{env:PROVIDER_NAME}`, остальные провайдеры/MCP/plugins/websearch/skills
+  запрещены; при ошибке провайдера run завершается fail closed, а не
+  переключается на другой провайдер;
+- ключ и base URL попадают только в env B, не в argv, не в логи C и не в
+  `task.json`/input-файлы;
+- смена провайдера не меняет контракт вывода: C всё равно валидирует review
+  JSON, caps и output policy.
 
 ## B runner и JSONL (T-6)
 
@@ -556,20 +594,24 @@ Runner — `app.runner.OpenCodeRunner`, подключённый к worker-у ч
   `containers/Dockerfile.b`); локальная сборка может явно использовать
   `reviewer-b:local`. `latest` и образ без тега/дайджеста отклоняются
   конфигом.
-- **Сеть:** `B_PROVIDER_NETWORK` default `reviewer-provider`; default bridge,
-  `host`, `none` и Compose `*_default` отклоняются. Runner создаёт сеть как
-  **`internal`** (нет egress-gateway), если её нет, перепроверяет флаг и не
-  подключает B к control network; существующая не-`internal` сеть → fail closed.
+- **Сеть (D-162):** `B_PROVIDER_NETWORK` default `reviewer-provider`; default
+  bridge, `host`, `none` и Compose `*_default` отклоняются. Runner создаёт
+  обычную выделенную **bridge**-сеть (без `internal`), если её нет, и подключает
+  B только к ней, поэтому control-network (C/PostgreSQL) недоступна. Egress
+  наружу **не** ограничивается: остаточный риск (компрометация рантайма B +
+  exfiltration) принят в D-162 и компенсируется отсутствием сетевых
+  инструментов у B и pinned-дайджестом образа.
 - **Монтирования:** `/workspace/repo`, `/workspace/input` и
   `/opt/reviewer/config` — read-only; при заданном `B_CA_CERT_HOST_PATH`
   добавляется четвёртый read-only mount `/opt/reviewer/ca/ca.pem` (source —
   host-путь); `/tmp` — tmpfs `rw,size=<B_TMPFS_SIZE>,mode=1777`. Docker socket,
   host FS и чужие run-каталоги не монтируются.
-- **Env:** ровно `ALFAGEN_BASE_URL` и `ALFAGEN_API_KEY`; при заданном CA —
+- **Env:** ровно `PROVIDER_NAME`, `PROVIDER_MODEL`, `PROVIDER_BASE_URL` и
+  `PROVIDER_API_KEY`; при заданном CA —
   дополнительно `NODE_EXTRA_CA_CERTS` и `SSL_CERT_FILE`, оба указывают на
   `/opt/reviewer/ca/ca.pem`. Env C не наследуется; `GITHUB_PAT`, `GITHUB_TOKEN`,
-  `GH_TOKEN`, `DATABASE_URL`, `GITHUB_WEBHOOK_SECRET`, `OPENCODE_CONFIG*` и
-  proxy-переменные из `DOCKER_CONFIG` в B не передаются
+  `GH_TOKEN`, `DATABASE_URL`, `GITHUB_WEBHOOK_SECRET`, устаревшие `ALFAGEN_*`,
+  `OPENCODE_CONFIG*` и proxy-переменные из `DOCKER_CONFIG` в B не передаются
   (`use_config_proxy=False`).
 - **Вход:** preflight требует `repo/`, `input/` и все четыре файла spec §5.8
   (`task.json`, `pr.json`, `diff.patch`, `comments.json`); иначе fail closed
@@ -954,7 +996,7 @@ redact). Для временного каталога используйте `--
 - `--repo PATH --base-sha SHA --head-sha SHA` — существующий локальный
   репозиторий вместо fixture;
 - `--runner real` — настоящий ephemeral B (нужны Docker, `reviewer-b:2.4.2`,
-  `OPENCODE_CONFIG_DIR="$PWD/agent"`, `ALFAGEN_BASE_URL`, `ALFAGEN_API_KEY`);
+  `OPENCODE_CONFIG_DIR="$PWD/agent"`, `PROVIDER_BASE_URL`, `PROVIDER_API_KEY`);
 - `--final-text PATH` — точный ответ B (invalid/secret fixture);
 - `--pr-title TEXT`, `--pr-body TEXT` — синтетический текст PR для
   определения языка по spec §6.4 (default: английский fixture-текст);
@@ -970,8 +1012,9 @@ Compose-стек — `containers/compose.yaml`: PostgreSQL 16 + one-shot `migrat
 `app` (API) + `worker`. PostgreSQL не публикует порт наружу; app слушает только
 loopback. B не входит в стек как сервис: `app.runner` (T-6) запускает ephemeral
 B отдельно (см. `containers/README.md`). Сеть `reviewer-provider` создаётся
-runner-ом/deployment-ом как `internal` (без egress наружу) и предназначена
-только для B.
+runner-ом как обычная выделенная bridge-сеть, предназначенная только для B:
+control-network (C/PostgreSQL) ей недоступна, а egress наружу не ограничивается
+(D-162, остаточный риск принят).
 
 ```sh
 cd reviewer
@@ -1057,11 +1100,12 @@ namespace worker-а. Поэтому Compose монтирует host-катало
   — значения не выдумываются.
 
 `containers/.env` не коммитится. Без `POSTGRES_PASSWORD` Compose падает
-fail-closed. B-переменные (`ALFAGEN_BASE_URL`, `ALFAGEN_API_KEY`,
-`OPENCODE_IMAGE`, `OPENCODE_*`, `B_PROVIDER_NETWORK`, `B_CPU_LIMIT`,
-`B_MEMORY_LIMIT`, `B_PIDS_LIMIT`, `B_TMPFS_SIZE`, `B_TIMEOUT_SECONDS`)
-получает только сервис `worker` (T-9); API их не видит. `ALFAGEN_API_KEY` нужен
-worker-у, чтобы передать его в ephemeral B; в логи C он не попадает. Docker
+fail-closed. B-переменные (`PROVIDER_BASE_URL`, `PROVIDER_API_KEY`,
+`PROVIDER_NAME`, `PROVIDER_MODEL`, `OPENCODE_IMAGE`, `OPENCODE_*`,
+`B_PROVIDER_NETWORK`, `B_CPU_LIMIT`, `B_MEMORY_LIMIT`, `B_PIDS_LIMIT`,
+`B_TMPFS_SIZE`, `B_TIMEOUT_SECONDS`) получает только сервис `worker` (T-9); API
+их не видит. `PROVIDER_API_KEY` нужен worker-у, чтобы передать его в ephemeral
+B; в логи C он не попадает. Docker
 socket также только у worker-а (D-079): API остаётся непривилегированным.
 
 ## Runbook (T-17)
@@ -1221,7 +1265,7 @@ docker compose -f containers/compose.yaml exec postgres psql -U reviewer -d revi
 | `github 401/403`, checkout `auth_failed` | истёк/отозван `GITHUB_PAT` или нет прав repo | заменить PAT в secret store (ротация — долг B-9), перезапустить `app` и `worker`; значение не печатать |
 | `/readyz` → `503`, `migrations: pending` | схема не на head | `docker compose ... run --rm migrate` или `alembic upgrade head`; worker на старте проверяет head и падает fail fast |
 | `worker` рестартует, в логах `schema is not at head` | миграция не применена/откатилась | проверить `alembic current`, применить `upgrade head` |
-| B не стартует: `provider network not found` / `runner_network_insecure` | нет сети `reviewer-provider`, либо она создана не как `internal` | runner создаёт сеть сам как `internal`; при ручном создании — `docker network create --internal reviewer-provider` (без `--internal` B получит egress и run упадёт fail-closed), либо задать `B_PROVIDER_NETWORK` |
+| B не стартует: `provider network not found` / `runner_network_unavailable` | нет сети `reviewer-provider`, daemon недоступен | runner создаёт обычную выделенную bridge-сеть сам (`docker network create reviewer-provider`); egress не ограничивается (D-162); либо задать `B_PROVIDER_NETWORK` |
 | вебхуки `503 webhook_not_configured` | не задан `GITHUB_WEBHOOK_SECRET` | polling работает без него (D-078); для webhook задать секрет и перезапустить `app` |
 
 ### Безопасность (D-079, D-122)
@@ -1229,8 +1273,9 @@ docker compose -f containers/compose.yaml exec postgres psql -U reviewer -d revi
 - **Docker socket (D-079, риск принят).** `worker` смонтирован с
   `/var/run/docker.sock`, чтобы запускать ephemeral B: компрометация worker-а
   фактически равна компрометации Docker host. API и poller socket не получают.
-  B не получает socket, host FS, PAT, `DATABASE_URL` и C-секреты; egress только
-  к provider.
+  B не получает socket, host FS, PAT, `DATABASE_URL` и C-секреты; B подключён
+  только к выделенной bridge-сети `reviewer-provider` (control-network
+  недоступна), egress наружу не ограничивается (D-162, остаточный риск принят).
 - **Секреты (D-122).** `.env`, `containers/.env` и secret store не читаются,
   не печатаются, не грепаются и не интерполируются вручную. Не выводите
   `docker compose config` целиком — он содержит подставленные значения; для
@@ -1281,7 +1326,8 @@ docker compose -f containers/compose.yaml -f containers/compose.test.yaml down
   логи. Checkout и input-файлы не содержат PAT; per-run каталоги под
   `RUN_ROOT` очищаются после каждого run, host run-root остаётся каталогом.
 - B не получает `GITHUB_PAT`, `GITHUB_TOKEN`, `GH_TOKEN`, `GITHUB_WEBHOOK_SECRET`,
-  `DATABASE_URL`; только `ALFAGEN_BASE_URL`/`ALFAGEN_API_KEY`. Entrypoint B
+  `DATABASE_URL`; только `PROVIDER_NAME`/`PROVIDER_MODEL`/`PROVIDER_BASE_URL`/
+  `PROVIDER_API_KEY` (устаревшие `ALFAGEN_*` тоже запрещены). Entrypoint B
   fail-closed проверяет это до запуска OpenCode.
 - B-конфиг (`agent/`) монтируется read-only; сам конфиг не содержит URL,
   токенов и ключей.
@@ -1320,12 +1366,14 @@ Negative-тесты, подтверждающие AC-16/AC-19 и контрак�
   продолжает работать. `commit_message` из набора исключён: spec §5.8 не передаёт
   commit messages в B (входы — `task/pr/comments.json`, `diff.patch`, `repo/`),
   поэтому инъекция через commit message недостижима и не тестируется (F-3).
-- `tests/test_security_isolation.py` — egress/PAT/write-attempt:
-  - B-env = ровно `ALFAGEN_BASE_URL`/`ALFAGEN_API_KEY` (+ `NODE_EXTRA_CA_CERTS`/
+- `tests/test_security_isolation.py` — network/PAT/write-attempt:
+  - B-env = ровно `PROVIDER_NAME`/`PROVIDER_MODEL`/`PROVIDER_BASE_URL`/
+    `PROVIDER_API_KEY` (+ `NODE_EXTRA_CA_CERTS`/
     `SSL_CERT_FILE` при CA); нет `GITHUB_PAT`/`GH_TOKEN`/`GITHUB_TOKEN`/
     `GITHUB_WEBHOOK_SECRET`/`DATABASE_URL` и значений секретов (§11.5);
   - B на выделенной provider-сети (`B_PROVIDER_NETWORK`), default bridge/host/
-    `_default` отвергаются валидатором; Compose не даёт B host-network;
+    `_default` отвергаются валидатором; сеть не `internal` (D-162: egress не
+    ограничен, control-network недоступна); Compose не даёт B host-network;
   - fake B, пытающийся писать в `repo/`/`input/` после `lock_down`, получает
     `PermissionError`, `git status --porcelain` пуст, деревья byte-identical;
   - forbidden tool (`edit`/`shell`/`webfetch`/`websearch`/`execute`/
@@ -1338,36 +1386,41 @@ Negative-тесты, подтверждающие AC-16/AC-19 и контрак�
   `test_jsonl_parser.py::test_tool_use_without_part_is_counted_for_the_audit`,
   `test_tool_policy.py::test_tool_use_event_without_part_fails_closed`.
 
-### Egress B: сеть `provider` только к провайдеру (spec §10.1/§11.2, AC-19)
+### Egress B: выделенная bridge-сеть без доступа к control-network (D-162)
 
-`DockerSdkClient.ensure_network` создаёт сеть `B_PROVIDER_NETWORK` как
-Docker-сеть **`internal=true`**: у неё нет NAT-gateway наружу, поэтому B не имеет
-маршрута ни в интернет, ни в control-network (C/PostgreSQL). После создания
-сеть перечитывается и проверяется по фактическому `Internal`; если сеть уже
-существует с `Internal=false` или демон проигнорировал флаг — это
-**`DockerNetworkConfigError`** (fail closed, `runner_network_insecure`,
-`retryable=False`), сеть не пересоздаётся «на лету».
+`DockerSdkClient.ensure_network` создаёт сеть `B_PROVIDER_NETWORK` как обычную
+Docker **bridge**-сеть (без `internal=true`). D-162 отменил внутреннюю
+allowlist-модель egress как overkill: у B нет сетевых инструментов (deny-all
+permissions, только `read`/`grep`/`glob`/`subagent`/`skill`), единственный
+исходящий клиент — сам OpenCode к URL из env, а данные по дизайну уходят
+провайдеру. `internal=true` защищал узкий сценарий «компрометация рантайма +
+exfiltration», уже покрытый pinned-дайджестом образа и принятым supply-chain
+риском §11.6, ценой gateway/DNS-прокси на каждого провайдера.
 
-**Как оператор даёт B доступ к провайдеру.** Без egress B не может напрямую
-достучаться до внешнего `alfagen`, поэтому нужно одно из:
+Что остаётся гарантией:
 
-1. **Provider-прокси/sidecar на той же internal-сети (рекомендуется).** Поместите
-   прокси, который ходит к провайдеру, в `reviewer-provider` (например, второй
-   контейнер в этой же сети), и укажите `ALFAGEN_BASE_URL` на адрес sidecar
-   внутри сети. B достаёт только до него; наружу выходит прокси. Egress B остаётся
-   ограниченным сетью.
-2. **Осознанное отступление с принятым риском.** Если B должен обращаться к
-   провайдеру напрямую по интернету, оператор создаёт сеть `internal=false` вручную
-   и это **осознанное отклонение** от spec §11.2 с явным риском (B получает
-   неограниченный egress). Код в этом случае **не** подхватит сеть молча: он
-   откажет `runner_network_insecure`; чтобы работать так, оператор должен
-   понимать, что защита ослаблена, и ратифицировать это решением (D-157).
-3. **Живой egress-probe** (`pytest -m manual`, deselected из обычного прогона)
-   проверяет на реальном демоне: сеть `internal`, без gateway, и внутри B нет
-   default-route (`/proc/net/route`). Без демона/адресного пула он честно
-   `skip`-ается с причиной и в отчёте помечен как ручная проверка, а не покрытие.
-   Детерминированная часть (`internal=true`, отказ на `Internal=false`) проверена
-   обычными тестами `tests/test_docker_client.py`.
+- сеть **выделенная** и не является Docker default `bridge`/`host`/`none` или
+  Compose `*_default` (валидатор `B_PROVIDER_NETWORK` в конфиге);
+- B подключён **только** к этой сети и не состоит в control-network
+  (C/PostgreSQL), поэтому дотянуться до внутренних сервисов не может;
+- runner создаёт сеть сам (`check_duplicate=True`), race на создании
+  перечитывает сеть; любая ошибка демона — `runner_network_unavailable`
+  (`retryable=True`), B не создаётся.
+
+**Остаточный риск (принят в D-162).** Компрометация рантайма B плюс наличие
+сетевого клиента теоретически даёт egress наружу без ограничения по адресу.
+Компенсация: у B нет shell/сетевых инструментов, образ фиксирован по дайджесту,
+данные и так уходят провайдеру. Если позже понадобится egress-allowlist, она
+возвращается отдельным решением (supersedes D-162) и снова делает сеть
+`internal=true`.
+
+**Живой network-probe** (`pytest -m manual`, deselected из обычного прогона)
+проверяет на реальном демоне: сеть создаётся с драйвером `bridge`, контейнер в
+ней видит только эту сеть (control-network не подключена). Без демона/образа он
+честно `skip`-ается с причиной и в отчёте помечен как ручная проверка, а не
+покрытие. Детерминированная часть (сеть создаётся как bridge, `internal` больше
+не требуется) проверена обычными тестами `tests/test_docker_client.py` и
+`tests/test_runner.py`.
 
 ## Известные ограничения и допущения T-3
 

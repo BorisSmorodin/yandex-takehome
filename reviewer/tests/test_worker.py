@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import shutil
 from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -24,6 +25,7 @@ from app.db import create_engine, create_session_factory
 from app.github import (
     GitHubAuthError,
     GitHubRateLimitError,
+    GitHubResponseError,
     GitHubTransientError,
     PullRequestInfo,
     ReviewComment,
@@ -45,6 +47,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from tests.db_helpers import DatabaseFactory, execute, fetch_all
 from tests.git_fixtures import _git, create_bare_repo
+from tests.helpers import structured_records
 from tests.webhook_fixtures import (
     HEAD_SHA,
     NEW_HEAD_SHA,
@@ -123,6 +126,7 @@ class FakeGitHub:
     diff: bytes = b"diff --git a/src/app.py b/src/app.py\n"
     comments: list[ReviewComment] = field(default_factory=list)
     error: Exception | None = None
+    diff_error: Exception | None = None
     calls: list[tuple[str, int]] = field(default_factory=list)
 
     async def get_pull_request(self, repo_full_name: str, pr_number: int) -> PullRequestInfo:
@@ -133,6 +137,8 @@ class FakeGitHub:
 
     async def get_pull_request_diff(self, repo_full_name: str, pr_number: int) -> bytes:
         self.calls.append(("diff", pr_number))
+        if self.diff_error is not None:
+            raise self.diff_error
         if self.error is not None:
             raise self.error
         return self.diff
@@ -201,6 +207,20 @@ class FakeCheckout:
             "diff": diff,
             "comments": list(comments),
         }
+        # Mirror CheckoutManager: a real executor reads the files from disk, so a
+        # fake that only kept them in memory would hide path bugs (D-138).
+        paths = self.paths(run_id)
+        paths.input_dir.mkdir(parents=True, exist_ok=True)
+        for name, document in (
+            ("task.json", dict(task)),
+            ("pr.json", dict(pr)),
+            ("comments.json", list(comments)),
+        ):
+            (paths.input_dir / name).write_text(
+                json.dumps(document, ensure_ascii=False, sort_keys=True, indent=2) + "\n",
+                encoding="utf-8",
+            )
+        (paths.input_dir / "diff.patch").write_bytes(diff)
 
     async def lock_down(self, run_id: UUID) -> None:
         self.locked_down.append(run_id)
@@ -2611,3 +2631,148 @@ def test_stage_reporter_does_not_reopen_terminal_run(
     runs = _run_scenario(settings, scenario)
 
     assert runs[0]["status"] == RunStatus.FAILED.value
+
+
+# --- AC-12: diff_too_large is not a terminal failure (F-A) -------------------
+
+
+class RecordingPublisher:
+    """Minimal ReviewPublisher double recording the request it receives."""
+
+    def __init__(self) -> None:
+        from app.publisher import PublicationResult, PublicationStatus
+
+        self._result = PublicationResult(
+            status=PublicationStatus.PUBLISHED,
+            review_id=987,
+            review_url=f"https://github.com/{REPO_FULL_NAME}/pull/{PR_NUMBER}#pullrequestreview-987",
+            published_at=datetime.now(UTC),
+            review_complete=False,
+            incomplete_reason=None,
+            summary_only=True,
+        )
+        self.requests: list[Any] = []
+
+    async def publish(self, request: Any) -> Any:
+        from dataclasses import replace as _replace
+
+        self.requests.append(request)
+        return _replace(
+            self._result,
+            incomplete_reason=request.review.incomplete_reason,
+        )
+
+
+def _executor_with_publisher(settings: Settings, tmp_path: Path, publisher: Any) -> Any:
+    from app.executor import ReviewExecutor
+
+    class _ForbiddenRunner:
+        async def run(self, request: Any) -> Any:
+            raise AssertionError("B must not run when the diff is too large")
+
+    return ReviewExecutor(
+        settings,
+        _ForbiddenRunner(),
+        publisher,
+        artifact_dir=tmp_path / "artifacts",
+    )
+
+
+def test_diff_too_large_publishes_partial_review_and_skips_b(
+    postgres_database: DatabaseFactory,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    database_url = postgres_database()
+    settings = _settings(database_url, tmp_path)
+    github = FakeGitHub(
+        pr=_pr(),
+        diff_error=GitHubResponseError("diff_too_large"),
+    )
+    checkout = FakeCheckout(tmp_path)
+    job_id = _insert_job(database_url)
+    publisher = RecordingPublisher()
+    executor = _executor_with_publisher(settings, tmp_path, publisher)
+    caplog.set_level(logging.INFO, logger="app.worker")
+
+    async def scenario(factory: async_sessionmaker[AsyncSession]) -> Any:
+        worker = Worker(
+            factory,
+            settings,
+            github=github,
+            checkout=checkout,
+            executor=executor,
+        )
+        return await worker.process_next()
+
+    result = _run_scenario(settings, scenario)
+
+    assert result.outcome is WorkerOutcome.COMPLETED
+    job = _job(database_url, job_id)
+    assert job["status"] == JobStatus.DONE.value
+    assert job["dead_letter"] is False
+    run = _runs(database_url, job_id)[0]
+    assert run["status"] == RunStatus.PUBLISHED.value
+    assert run["review_id"] == 987
+    assert run["review_complete"] is False
+    assert run["incomplete_reason"] == "diff_too_large"
+    assert run["error_code"] is None
+    # B never started: ``runs.started_at`` stays NULL, so this run does not
+    # consume the per-PR daily B budget (spec §4.7, D-088).
+    started_at_rows = fetch_all(
+        database_url,
+        "SELECT started_at FROM runs WHERE job_id = :id",
+        {"id": job_id},
+    )
+    assert started_at_rows[0]["started_at"] is None
+
+    # The publisher saw a summary-only partial review, not invented findings.
+    assert len(publisher.requests) == 1
+    review = publisher.requests[0].review
+    assert review.findings == ()
+    assert review.review_complete is False
+    assert review.incomplete_reason.value == "diff_too_large"
+    # Comments were not fetched (no B path), and the diff endpoint was tried.
+    assert ("comments", PR_NUMBER) not in github.calls
+    assert ("diff", PR_NUMBER) in github.calls
+
+    events = [record["message"] for record in structured_records(caplog)]
+    assert any("worker_diff_too_large" in message for message in events)
+    assert DIFF_MARKER.decode() not in caplog.text
+    assert TOKEN not in caplog.text
+
+
+def test_diff_too_large_truncates_previous_terminal_not_a_failure(
+    postgres_database: DatabaseFactory,
+    tmp_path: Path,
+) -> None:
+    """A GitHubResponseError other than diff_too_large still fails closed."""
+    database_url = postgres_database()
+    settings = _settings(database_url, tmp_path)
+    github = FakeGitHub(
+        pr=_pr(),
+        diff_error=GitHubResponseError("github_bad_response"),
+    )
+    checkout = FakeCheckout(tmp_path)
+    job_id = _insert_job(database_url)
+    publisher = RecordingPublisher()
+    executor = _executor_with_publisher(settings, tmp_path, publisher)
+
+    async def scenario(factory: async_sessionmaker[AsyncSession]) -> Any:
+        worker = Worker(
+            factory,
+            settings,
+            github=github,
+            checkout=checkout,
+            executor=executor,
+        )
+        return await worker.process_next()
+
+    result = _run_scenario(settings, scenario)
+
+    assert result.outcome is WorkerOutcome.FAILED
+    job = _job(database_url, job_id)
+    assert job["status"] == JobStatus.FAILED.value
+    assert job["last_error_code"] == "github_bad_response"
+    assert _runs(database_url, job_id)[0]["status"] == RunStatus.FAILED.value
+    assert publisher.requests == []

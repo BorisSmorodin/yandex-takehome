@@ -51,20 +51,26 @@ def _frontmatter(path: Path) -> tuple[dict[str, Any], str]:
     return cast(dict[str, Any], parsed), body
 
 
-def test_provider_and_model_are_pinned_from_environment() -> None:
+def test_provider_and_model_are_resolved_from_environment() -> None:
     config = _load_jsonc(CONFIG_PATH)
 
-    assert config["model"] == "alfagen/VIP-EVC-DeepSeek-V4.1-Flash"
+    # D-163: provider name/model/base URL come only from env, so a provider
+    # switch needs no config edit. OpenCode 2.4.2 substitutes {env:...} in the
+    # model reference and in the providers/models keys.
+    assert config["model"] == "{env:PROVIDER_NAME}/{env:PROVIDER_MODEL}"
     assert config["default_agent"] == PRIMARY_AGENT
     assert "provider" not in config  # V1 singular field is not used
 
-    provider = config["providers"]["alfagen"]
-    assert provider["name"] == "AlfaGen"
+    providers = config["providers"]
+    assert list(providers) == ["{env:PROVIDER_NAME}"]
+    provider = providers["{env:PROVIDER_NAME}"]
     assert provider["package"] == "@opencode/ai/providers/openai-compatible"
-    assert provider["env"] == ["ALFAGEN_API_KEY"]
-    assert provider["settings"]["baseURL"] == "{env:ALFAGEN_BASE_URL}"
+    assert provider["env"] == ["PROVIDER_API_KEY"]
+    assert provider["settings"]["baseURL"] == "{env:PROVIDER_BASE_URL}"
 
-    model = provider["models"]["VIP-EVC-DeepSeek-V4.1-Flash"]
+    models = provider["models"]
+    assert list(models) == ["{env:PROVIDER_MODEL}"]
+    model = models["{env:PROVIDER_MODEL}"]
     assert model["capabilities"]["tools"] is True
     assert model["limit"] == {"context": 1_000_000, "output": 30_000}
 
@@ -74,13 +80,18 @@ def test_fallback_mcp_plugins_and_foreign_skills_are_denied() -> None:
     policies = config["policies"]
 
     assert {"action": "provider.use", "resource": "*", "effect": "deny"} in policies
-    assert {"action": "provider.use", "resource": "alfagen", "effect": "allow"} in policies
+    assert {
+        "action": "provider.use",
+        "resource": "{env:PROVIDER_NAME}",
+        "effect": "allow",
+    } in policies
     allowed_providers = {
         rule["resource"]
         for rule in policies
         if rule["action"] == "provider.use" and rule["effect"] == "allow"
     }
-    assert allowed_providers == {"alfagen"}
+    # Exactly the configured provider is allowed; no literal fallback provider.
+    assert allowed_providers == {"{env:PROVIDER_NAME}"}
 
     for action in ("mcp.use", "plugin.use", "websearch.use"):
         assert {"action": action, "resource": "*", "effect": "deny"} in policies

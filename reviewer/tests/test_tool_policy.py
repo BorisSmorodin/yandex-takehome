@@ -47,8 +47,8 @@ def _settings(tmp_path: Path) -> Settings:
             "RUN_ROOT": str(tmp_path / "runs"),
             "OPENCODE_CONFIG_DIR": str(config_dir),
             "OPENCODE_IMAGE": "reviewer-b:2.4.2",
-            "ALFAGEN_BASE_URL": BASE_URL,
-            "ALFAGEN_API_KEY": API_KEY,
+            "PROVIDER_BASE_URL": BASE_URL,
+            "PROVIDER_API_KEY": API_KEY,
             "B_TIMEOUT_SECONDS": "5",
             "RUN_TIMEOUT_SECONDS": "10",
         }

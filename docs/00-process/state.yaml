@@ -330,6 +330,12 @@ open_questions:
     answer: T-18 APPROVE (D-159). Egress internal-only с проверкой флага, injection e2e по 7 поверхностям, PAT isolation, write-attempt, fail-open закрыт. W2 закрыт: 1311 тестов.
   - id: Q-60
     question: Финальная приёмка W2 — обновить план, проверить AC coverage, закоммитить.
+    status: closed
+    phase: implement
+    answer: W2 закрыт (D-159), закоммичен (`6bc5c22`). 1311 тестов.
+  - id: Q-61
+    question: W3 приёмка — карта AC/FR, фиксы AC-12/AC-2/AC-10/AC-21, провайдер-абстракция, откат egress, live E2E.
     status: in_progress
     phase: implement
-next: W3_decision
+    answer: Карта покрытия построена (D-160). AC-12/AC-2/AC-10/AC-21 исправлены. Провайдер-абстракция и откат egress закрыты (D-169, 1344 теста). Остался live-прогон на PR #2 и итоговый отчёт T-19.
+next: T-19_live

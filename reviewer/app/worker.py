@@ -28,7 +28,7 @@ import random
 import signal
 import socket
 import time
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
@@ -63,11 +63,12 @@ from app.github import (
     GitHubTransientError,
     PullRequestInfo,
     PullRequestProvider,
+    ReviewComment,
 )
 from app.inputs import build_comments_payload, build_pr_payload, build_task_payload
 from app.metrics import inc_counter, observe_histogram
 from app.migrations import current_revision, head_revision
-from app.models import Job, JobStatus, PrLock, Run, RunStatus
+from app.models import IncompleteReason, Job, JobStatus, PrLock, Run, RunStatus
 from app.observability import configure_logging, log_event, sanitize_error_message
 from app.publisher import Publisher
 from app.runner import OpenCodeRunner
@@ -208,6 +209,12 @@ class RunContext:
     # duration. Both are log-only fields (D-134): no new DB columns.
     queue_wait_ms: int | None = None
     checkout_ms: int | None = None
+    # Resolved review language from ``task.json`` (D-130). Used only by the
+    # deterministic partial review C publishes when the diff is too large.
+    review_language: str = "en"
+    # AC-12: a documented ``incomplete_reason`` set when B must not run and C
+    # publishes a deterministic partial review instead (e.g. ``diff_too_large``).
+    partial_review_reason: str | None = None
 
 
 class RunExecutor(Protocol):
@@ -587,8 +594,44 @@ class Worker:
             repo_full_name=job.repo_full_name,
             head_sha=job.head_sha,
         )
-        diff = await self._github.get_pull_request_diff(job.repo_full_name, job.pr_number)
-        comments = await self._github.list_review_comments(job.repo_full_name, job.pr_number)
+        # AC-12: a diff over the GitHub size cap must not fail the run. B is
+        # skipped and the executor publishes a deterministic partial review.
+        partial_reason: str | None = None
+        diff = b""
+        comments: list[ReviewComment] = []
+        try:
+            diff = await self._github.get_pull_request_diff(job.repo_full_name, job.pr_number)
+        except GitHubResponseError as exc:
+            if exc.code != IncompleteReason.DIFF_TOO_LARGE.value:
+                raise
+            if self._settings.dry_run:
+                # Dry-run builds its diff locally and never publishes; a size
+                # cap cannot produce a review there, so fail closed instead of
+                # pretending a review happened.
+                raise
+            partial_reason = exc.code
+            log_event(
+                logger,
+                logging.WARNING,
+                None,
+                "worker_diff_too_large job=%s run=%s repo=%s pr=%s",
+                job.id,
+                run_id,
+                job.repo_full_name,
+                job.pr_number,
+                job_id=job.id,
+                run_id=run_id,
+                repo=job.repo_full_name,
+                pr_number=job.pr_number,
+                head_sha=job.head_sha,
+                status="preparing",
+                reason=exc.code,
+            )
+        if partial_reason is None:
+            comments = await self._github.list_review_comments(
+                job.repo_full_name,
+                job.pr_number,
+            )
         pr_payload = build_pr_payload(pr)
         task_payload = build_task_payload(
             self._settings,
@@ -651,6 +694,8 @@ class Worker:
             trigger=job.trigger,
             queue_wait_ms=job.queue_wait_ms,
             checkout_ms=checkout_ms,
+            review_language=_task_review_language(task_payload),
+            partial_review_reason=partial_reason,
             stage_reporter=None
             if self._settings.dry_run
             else functools.partial(self._report_stage, job.id, run_id),
@@ -674,7 +719,11 @@ class Worker:
                 dead_letter=True,
             )
 
-        started_at = await self._set_run_running(job.id, run_id)
+        started_at = (
+            await self._set_run_running(job.id, run_id)
+            if partial_reason is None
+            else await self._begin_publication_only(job.id, run_id)
+        )
         if started_at is None:
             return await self._finish(job, run_id, JobStatus.SUPERSEDED, "job_not_owned")
         context = replace(context, started_at=started_at)
@@ -843,6 +892,27 @@ class Worker:
             started_at = run.started_at
             run.updated_at = now
             return started_at
+
+    async def _begin_publication_only(self, job_id: UUID, run_id: UUID) -> datetime | None:
+        """Move a run straight to ``publishing`` without starting B (AC-12).
+
+        Used when the diff is over the analysis cap: C publishes a partial
+        review, so the run never reaches ``running``. ``runs.started_at`` stays
+        ``NULL`` on purpose — spec §4.7 counts only runs that started B toward
+        the daily cap (D-088).
+
+        Returns ``None`` when this worker no longer owns the job/run.
+        """
+        now = self.now()
+        async with self._session_factory() as session, session.begin():
+            if await self._owned_job_for_update(session, job_id) is None:
+                return None
+            run = await self._run_for_job_for_update(session, job_id, run_id)
+            if run is None:
+                return None
+            run.status = RunStatus.PUBLISHING.value
+            run.updated_at = now
+        return now
 
     async def _report_stage(self, job_id: UUID, run_id: UUID, stage: RunStage) -> None:
         """Persist an intermediate run status (spec §2.2, D-136).
@@ -1293,7 +1363,7 @@ class Worker:
         and an executor error message could echo it indirectly.
         """
         values: list[str] = []
-        for secret in (self._settings.github_pat, self._settings.alfagen_api_key):
+        for secret in (self._settings.github_pat, self._settings.provider_api_key):
             if secret is None:
                 continue
             value = secret.get_secret_value()
@@ -1312,6 +1382,12 @@ class Worker:
             JobStatus.SKIPPED: WorkerOutcome.SKIPPED,
             JobStatus.SUPERSEDED: WorkerOutcome.SUPERSEDED,
         }[status]
+
+
+def _task_review_language(task_payload: Mapping[str, object]) -> str:
+    """Return the resolved review language written to ``task.json`` (D-130)."""
+    value = task_payload.get("review_language")
+    return value if isinstance(value, str) and value else "en"
 
 
 def _log_terminal(

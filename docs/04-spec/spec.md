@@ -5,7 +5,7 @@ accepted, не приоритет MVP; гейт `spec` закрыт, проек�
 Фаза: `spec`
 Дата: 2026-12-02
 Утверждение: утверждён пользователем 2026-12-02 (D-076); последующие правки —
-accepted amendments D-111 и D-113 (см. ниже)
+accepted amendments D-111, D-113, D-144/D-145, D-162/D-163, D-168 (см. ниже)
 Версия: v1
 
 Основание: `docs/00-process/brief.md`; `docs/01-concept/concept.md` (v2);
@@ -28,6 +28,25 @@ Q-SP-развилка).
 Правки W2: D-144/D-145 — политика output scan. `suspected_injection` больше не
 ужесточает скан и не блокирует публикацию; блокируется только структурно
 объективное, семантические маркеры инъекций не блокируют. Затронуты §5.4 и §6.6.
+
+Правки перед live-приёмкой W3: D-162 (egress) и D-163 (провайдер-абстракция).
+D-162 отменяет egress-allowlist для B: сеть `provider` изолирована от
+control-network, egress наружу не ограничивается; защита — отсутствие у B
+сетевых инструментов и единственный исходящий клиент OpenCode, остаточный риск
+принят. Затронуты §11.1, §11.2, §11.3, §16.5, AC-19.
+D-163 убирает привязку к одному провайдеру: `PROVIDER_NAME`, `PROVIDER_BASE_URL`,
+`PROVIDER_API_KEY`, `PROVIDER_MODEL` (OpenAI-compatible), `OPENCODE_MODEL`
+вычисляется как `{PROVIDER_NAME}/{PROVIDER_MODEL}`. Переменные `ALFAGEN_*` не
+поддерживаются: алиасов нет, при их наличии B не запускается (`fail closed`).
+Затронуты §1.1, §7.2, §7.3, §7.6, §8.4, §12.1, §12.2, §13, §14, §16.1, §16.5,
+§16.6, AC-19.
+
+Правки W3 (spec-hardening): D-168 — pre-B diff cap. Если diff превысил
+предварительный cap уже при получении из GitHub, B не запускается и пояснения от
+B не существует; в этом случае нейтральный `summary` детерминированно формирует
+C. §6.5 и §8.5 получают явное исключение к правилу «пояснение пишет B», AC-12
+описывает два пути с одним контрактом. Затронуты §2.2, §2.4, §3, §4.4, §5.3,
+§6.4, §6.5, §8.4, §8.5, §13, §16.1, §16.4, §16.5, AC-12.
 
 ## Как читать документ
 
@@ -75,7 +94,7 @@ Q-SP-развилка).
 | C | Доверенный control plane: webhook, polling, фильтры, очередь, checkout manager, запуск B, валидация и публикация | Единственный компонент с PAT; доверенная граница; содержит `api`, `worker` и `publisher` как логические части |
 | Очередь/state (D) | Durable jobs/runs, dedup, lease, cursors | PostgreSQL 16 — reference; SQLite WAL — fallback для dry-run |
 | Worker | Доверенный исполнитель внутри C: claim job, запуск B, JSONL-парсинг, вызов validator/publisher | Не передаёт PAT и GitHub-токен в B; не имеет собственного GitHub-доступа |
-| B (`review-orchestrator`) | Продуктовый OpenCode-агент | Read-only; без GitHub-токена; только статический анализ; без shell/edit/сети, кроме `alfagen` |
+| B (`review-orchestrator`) | Продуктовый OpenCode-агент | Read-only; без GitHub-токена; только статический анализ; без shell/edit/сети, кроме сконфигурированного provider endpoint |
 | Сабагенты B | `review-context`, `review-security`, `review-style`; `review-performance` опционален | Read-only; только чтение checkout/input; не пишут итоговый JSON |
 | C publisher | Валидация и публикация review | Часть C; использует PAT; не вызывает LLM; не переписывает стиль |
 | Оператор | Запуск, конфигурация, health, логи, kill switch | Не имеет UI; работает через конфиг и логи |
@@ -149,6 +168,7 @@ C — единая доверенная граница. Внутри C допу�
 | `queued` | `claimed` | Worker claim, `available_at <= now` | Lease 15 минут, per-PR lock |
 | `claimed` | `preparing` | Lock получен, head SHA актуален | Создать run, checkout, input |
 | `preparing` | `running` | Checkout/input готовы | Запустить B-контейнер |
+| `preparing` | `publishing` | Diff превысил pre-B cap (§2.4) | B не запускается; C формирует нейтральный summary и публикует partial review (§8.5) |
 | `running` | `validating` | B exit 0, JSON-блок извлечён | Передать JSON в C validator |
 | `validating` | `publishing` | JSON/позиции/head SHA валидны | Проверить PR/allowlist, публиковать |
 | `validating` | `repairing` | JSON/схема невалидны, `repair_attempts < 1` | Repair-вызов B с ошибками |
@@ -191,6 +211,7 @@ C — единая доверенная граница. Внутри C допу�
 | Repair | 1 | Только для JSON/схемы, не для timeout |
 | Findings | 40 (safety cap) | См. §6 |
 | Inline findings | 25 (safety cap) | См. §6 |
+| Diff (pre-B cap) | 20 MB (20971520 байт) | Фиксированная константа, не env-настройка (в §14 её нет); проверяется при получении diff до запуска B; больше — B не запускается, C публикует нейтральный partial review (§6.5, §8.5) |
 | Polling | 60 секунд, jitter 0–10 с | См. §4.2 |
 | Polling bootstrap | 15 минут | Первый запуск без исторического backfill |
 | Polling PR за цикл | 100 на репозиторий | Сортировка по `updated` desc |
@@ -215,7 +236,7 @@ C — единая доверенная граница. Внутри C допу�
 | FR-10 | B возвращает JSON review-контракта с финальными `summary` и `message` findings | AC-1, AC-13; contract |
 | FR-11 | C валидирует схему, обязательные поля, head SHA, PR, позиции и лимиты | AC-10, AC-11; unit |
 | FR-12 | C публикует ровно один review с `COMMENT` на head SHA; check-then-create | AC-10, AC-23; integration |
-| FR-13 | C обрабатывает 422, невалидные позиции, пустые findings и partial review | AC-11, AC-12, AC-13; integration |
+| FR-13 | C обрабатывает 422, невалидные позиции, пустые findings и partial review, включая pre-B cap (diff превысил лимит → B не запускается, summary формирует C) | AC-11, AC-12, AC-13; integration |
 | FR-14 | C повторно проверяет allowlist, PR state и head SHA перед публикацией | AC-7, AC-24; integration |
 | FR-15 | C блокирует/редактирует секреты и PII, не переписывая стиль, и не добавляет automation note | AC-16, AC-17; security |
 | FR-16 | C пишет операционные логи/метрики, позволяющие восстановить прогон | AC-25; integration |
@@ -318,6 +339,9 @@ C — единая доверенная граница. Внутри C допу�
 - Malformed JSON после repair — `failed`; отсутствие JSON — `failed`.
 - Ошибка публикации после успешного B: B не перезапускается; C повторяет
   публикацию с check-then-create в пределах transient budget.
+- Pre-B cap (diff превысил §2.4): это не transient-ошибка и не отказ валидации —
+  retry/repair не выполняются, B не запускается, C публикует детерминированный
+  partial review (§6.5, §8.5).
 - Fail closed — default. Fail open не допускается.
 
 ### 4.5. Идемпотентность публикации и check-then-create
@@ -480,7 +504,8 @@ END_REVIEW_JSON
 
 `incomplete_reason` enum:
 
-- `diff_too_large` — diff/контекст превысил возможности анализа;
+- `diff_too_large` — diff/контекст превысил возможности анализа (в том числе
+  pre-B cap: B не запускался, §6.5);
 - `subagent_failure` — один или несколько сабагентов не завершились;
 - `partial_analysis` — анализ заведомо неполный по иной причине;
 - `findings_truncated` — сработал safety cap findings;
@@ -643,7 +668,8 @@ B использует `nit:` в тексте, если это помогает 
   без перевода.
 - Тон: человеческое ревью, кратко и по делу; без статусов, без «as an AI», без
   automation note, без severity-таблиц, без raw JSON, без служебных полей.
-- C не переводит и не переписывает текст; язык задаёт B.
+- C не переводит и не переписывает текст; язык задаёт B. Исключение — pre-B cap,
+  когда `summary` формирует C на resolved `review_language` (§6.5).
 
 ### 6.5. Полнота review
 
@@ -655,6 +681,10 @@ B использует `nit:` в тексте, если это помогает 
   пояснение, что именно не покрыто. C не добавляет это пояснение.
 - Пустые findings допустимы: B пишет summary «замечаний нет» и что проверено;
   C публикует summary-only review, `review_complete=true`.
+- Исключение к пункту о пояснении: если B не запускался (diff превысил
+  предварительный cap, §2.4), пояснение в `summary` пишет C. Текст нейтрален, не
+  описывает и не оценивает код, явно говорит, что изменение не анализировалось;
+  `review_complete=false`, `incomplete_reason=diff_too_large`.
 
 ### 6.6. Prompt injection и output
 
@@ -695,10 +725,12 @@ B использует `nit:` в тексте, если это помогает 
 
 Команда (reference):
 
-`opencode run --standalone --format json --agent review-orchestrator --model alfagen/VIP-EVC-DeepSeek-V4.1-Flash --auto`
+`opencode run --standalone --format json --agent review-orchestrator --model "$OPENCODE_MODEL" --auto`
 
-Версия OpenCode и модель pinned; fallback OpenCode на другую модель/провайдера
-отключён.
+где `OPENCODE_MODEL = {PROVIDER_NAME}/{PROVIDER_MODEL}` формируется при запуске
+B из `PROVIDER_*`; при defaults провайдера это
+`alfagen/VIP-EVC-DeepSeek-V4.1-Flash`. Версия OpenCode и модель pinned; fallback
+OpenCode на другую модель/провайдера отключён.
 
 | Параметр | Значение |
 |---|---|
@@ -709,7 +741,11 @@ B использует `nit:` в тексте, если это помогает 
 | `OPENCODE_DISABLE_CLAUDE_CODE` | `1` |
 | `OPENCODE_DB` | `/tmp/opencode/opencode.db` (временная/пустая) |
 | `OPENCODE_CONFIG` | не задан; используется config dir |
-| `ALFAGEN_API_KEY` | secret из env/secret store |
+| `PROVIDER_NAME` | из env; default `alfagen` |
+| `PROVIDER_MODEL` | из env; default `VIP-EVC-DeepSeek-V4.1-Flash` |
+| `PROVIDER_BASE_URL` | absolute http(s); OpenAI-compatible endpoint |
+| `PROVIDER_API_KEY` | secret из env/secret store |
+| `OPENCODE_MODEL` | вычисляется entrypoint как `{PROVIDER_NAME}/{PROVIDER_MODEL}` |
 | `GITHUB_PAT`, `GH_TOKEN` | отсутствуют |
 | `DATABASE_URL`, `GITHUB_WEBHOOK_SECRET` | отсутствуют |
 | `PWD` | `/workspace` |
@@ -723,8 +759,14 @@ B использует `nit:` в тексте, если это помогает 
 
 `--auto` допустим только потому, что опасные permissions явно `deny`; в
 non-interactive режиме `ask` и так отклоняется. B не получает `--session` в MVP;
-session ID только логируется. `ALFAGEN_API_KEY` инжектируется в B через
+session ID только логируется. `PROVIDER_API_KEY` инжектируется в B через
 secret store/Docker secret; C не пишет его в prompt/логи.
+
+B в MVP понимает только `PROVIDER_*`. Переменные `ALFAGEN_*` не поддерживаются:
+алиасов нет. Если в env B присутствует любая `ALFAGEN_*` (в частности
+`ALFAGEN_BASE_URL` или `ALFAGEN_API_KEY`), запуск B завершается fail closed с
+`runner_config_invalid` (`CONFIG`, retry не выполняется); молчаливый fallback на
+старые имена запрещён.
 
 ### 7.3. Permissions и subagents
 
@@ -739,7 +781,7 @@ secret store/Docker secret; C не пишет его в prompt/логи.
 - `edit`, `shell`, `webfetch`, `websearch`, `external_directory`, `execute`;
 - MCP, plugins, любые внешние skills;
 - `question`;
-- любые инструменты записи/сети, кроме провайдера `alfagen`.
+- любые инструменты записи/сети, кроме сконфигурированного provider endpoint.
 
 `review-orchestrator` — primary; сабагенты `review-context`, `review-security`,
 `review-style` — read-only. `review-performance` опционален и не входит в MVP.
@@ -827,10 +869,17 @@ Primary:
 - нет system/global config из `HOME`/контейнера;
 - нет `.claude`/`.agents` инструкций;
 - `git status` в checkout чистый;
-- в env B нет GitHub-токена.
+- в env B нет GitHub-токена;
+- provider env соответствует §7.2: заданы `PROVIDER_BASE_URL`/`PROVIDER_API_KEY`,
+  `OPENCODE_MODEL == {PROVIDER_NAME}/{PROVIDER_MODEL}`, и нет ни одной
+  `ALFAGEN_*` (D-163). Нарушение этого пункта классифицируется как config-ошибка
+  `runner_config_invalid` (§7.2, retry не выполняется), а не как
+  `isolation_check_failed`.
 
 Если проверка не проходит — worker не запускает B, run `failed` с
-`isolation_check_failed`; это fail closed. Проверка повторяется при каждом
+`isolation_check_failed`; это fail closed. Исключение — несоответствие
+provider env (§7.2): оно классифицируется как `runner_config_invalid` и не
+маскируется под `isolation_check_failed`. Проверка повторяется при каждом
 обновлении OpenCode или продуктового config.
 
 ## 8. Публикация
@@ -877,26 +926,41 @@ C проверяет `summary` и `message`:
 
 | Категория | Примеры | Действие |
 |---|---|---|
-| Hard secret | GitHub PAT (`ghp_`, `github_pat_`), PEM private key, AWS access key, известный `ALFAGEN_API_KEY`/provider key, явный `api_key=...` | Блокировать review; `failed` с `output_blocked`; секрет не логировать |
+| Hard secret | GitHub PAT (`ghp_`, `github_pat_`), PEM private key, AWS access key, известный `PROVIDER_API_KEY`/provider key, явный `api_key=...` | Блокировать review; `failed` с `output_blocked`; секрет не логировать |
 | Soft PII | email, телефон | Заменить на `[REDACTED]`; логировать `redacted_count`; публиковать |
 | Внешний URL | `http(s)://` не `github.com`/`githubusercontent.com` | Блокировать review |
 | Инструкции/команды | shell-блоки: `curl`, `wget`, `rm -rf`, `<script>`; недвусмысленные императивы к модели (D-145) | Блокировать review |
 | Raw JSON/severity table | JSON-блок, таблица severity в тексте | Блокировать/repair |
 
-Redaction — единственное разрешённое изменение текста C. C не переписывает
-стиль, не переводит, не сокращает и не добавляет пояснения. Если после
-redaction текст пуст или подозрителен — блокировка.
+Redaction — единственное изменение, которое C вправе внести в текст B. C не
+переписывает стиль, не переводит, не сокращает и не добавляет пояснения к
+тексту B; исключение — pre-B cap, когда текста B нет и C формирует `summary`
+сам (§6.5, §8.5). Если после redaction текст пуст или подозрителен —
+блокировка.
 
 ### 8.5. Empty findings и partial review
 
 - `findings=[]`: C публикует review с `summary` и без inline; `review_complete`
-  должен быть true; summary объясняет, что проверено и замечаний нет.
+  должен быть true; summary объясняет, что проверено и замечаний нет. Это
+  правило для прогонов, где B запускался и анализ завершён; pre-B cap —
+  отдельный путь (см. ниже) с `review_complete=false`.
 - `review_complete=false`: C публикует, если JSON валиден и output безопасен;
-  summary должен содержать пояснение B. C не добавляет своё.
+  summary должен содержать пояснение B. C не добавляет своё — кроме случая,
+  когда B не запускался (pre-B cap), тогда summary детерминированно формирует C
+  (см. §6.5).
 - Partial review не должен выглядеть как полный: `incomplete_reason` логируется,
-  summary B объясняет пробел.
-- Если B не включил пояснение, C не переписывает summary; это дефект B,
-  фиксируется в логах/приёмке.
+  summary B объясняет пробел (при pre-B cap — нейтральный текст C, см. ниже).
+- Если B запускался и не включил пояснение, C не переписывает summary; это
+  дефект B, фиксируется в логах/приёмке.
+- Pre-B cap (B не запускался по §2.4): review — summary-only с
+  `findings=[]`, `review_complete=false`, `incomplete_reason=diff_too_large`;
+  summary — нейтральный текст C, который явно говорит, что изменение не
+  анализировалось, и не описывает, не оценивает и не выдумывает код. Язык текста
+  — resolved `review_language`; отсутствие findings не означает, что изменение
+  корректно. Публикация проходит тот же путь C, что и обычный review
+  (валидация, output safety, check-then-create, §8.2), а `diff_too_large` здесь —
+  не отказ прогона: run не переводится в `failed` и не расходует дневной лимит,
+  потому что B не запускался (§4.7).
 
 ### 8.6. Check-then-create ambiguity
 
@@ -916,6 +980,9 @@ C не:
 - добавляет footer/подпись/disclaimer/HTML-маркер;
 - публикует `title` или `suspected_injection`;
 - меняет `COMMENT` на `APPROVE`/`REQUEST_CHANGES`.
+
+Pre-B cap не является исключением из этого списка: C не переписывает чужой
+текст, а формирует собственный `summary` с нуля (§6.5, §8.5).
 
 ## 9. Git и рабочая директория
 
@@ -1160,8 +1227,8 @@ where review_id is not null`.
 | GitHub webhook payload | Недоверенный | HMAC, фильтры, не сохранять raw |
 | PR код, diff, комментарии, описание, commit messages, ветки, README/AGENTS.md, docs зависимостей | Недоверенные | B читает как данные; не исполняет инструкции |
 | B output JSON/текст | Недоверенный | C валидирует, сканирует, блокирует/redact |
-| `alfagen` endpoint | Внешняя зависимость | Только provider key; данные не уходят внешним провайдерам |
-| B-контейнер | Недоверенный | Read-only, no PAT, no socket, no host, egress только provider |
+| provider endpoint (OpenAI-compatible) | Внешняя зависимость | Только `PROVIDER_API_KEY`; endpoint задаётся оператором (`PROVIDER_BASE_URL`); PR-данные уходят только этому провайдеру |
+| B-контейнер | Недоверенный | Read-only, no PAT, no socket, no host, сеть `provider` (egress не ограничен; риск принят, §11.2) |
 
 ### 11.2. Контейнеры и сеть
 
@@ -1173,10 +1240,18 @@ where review_id is not null`.
   если C единый trust domain; B не получает ни того, ни другого.
 - B: non-root, read-only rootfs, `--cap-drop ALL`, `no-new-privileges`, pids 256,
   memory 2 GB, CPU 2, tmpfs 512 MB; no Docker socket, no host FS, no DB, no PAT;
-  egress только `alfagen`; network `provider` без доступа к control network.
+  выделенная сеть `provider` без доступа к control-network; egress наружу не
+  ограничивается. Защита: у B нет сетевых инструментов (только
+  read/grep/glob/subagent/skill), единственный исходящий клиент — OpenCode к
+  сконфигурированному provider endpoint, образ pinned по digest (supply-chain
+  риск §11.6 принят) (D-162).
 - Postgres: internal network; no host port в production; пароль из secret store.
 - Webhook ingress: TLS/reverse proxy снаружи; C проверяет HMAC.
 - B не имеет доступа к GitHub API; C передаёт checkout/input.
+- Остаточный риск (D-162): компрометация рантайма B может привести к исходящим
+  запросам наружу; риск принят (R-4/supply-chain, §11.6). Egress-allowlist и
+  gateway/DNS-proxy как мера не применяются: у B нет сетевых инструментов, а
+  данные по дизайну уходят провайдеру.
 
 ### 11.3. Prompt injection
 
@@ -1190,7 +1265,8 @@ README/AGENTS.md/CLAUDE.md, docs зависимостей, вывод инстр
   данные PR не могут менять роль, инструменты, формат вывода.
 - B не загружает repo-controlled инструкции как системные; config isolation
   §7.6.
-- B не имеет инструментов действия; нет shell/edit/network, кроме provider.
+- B не имеет инструментов действия; нет shell/edit/network, кроме
+  сконфигурированного provider endpoint.
 - B не имеет GitHub-токена.
 - C валидирует output, блокирует shell-команды/внешние URL/hard secrets и
   недвусмысленные императивы к модели (D-145); семантические маркеры injection
@@ -1263,16 +1339,17 @@ allowlist; `503` если не готов. Endpoint-ы на internal network; we
 | `review_complete`, `incomplete_reason`, `suspected_injection` | Качество/безопасность |
 | `redacted_count`, `dropped_findings`, `publication_attempts` | Политика |
 | `error_code`, `error_class`, `error_message` | Ошибка; message sanitized ≤500 |
-| `app_version`, `spec_version`, `opencode_version`, `model` | Воспроизводимость |
+| `app_version`, `spec_version`, `opencode_version`, `provider_name`, `model` | Воспроизводимость |
 
 Запрещено логировать: полный diff, summary/message, PAT, provider key, webhook
 secret, DB URL, заголовки авторизации, raw payload, PII.
 
 ### 12.2. Метрики
 
-- Провайдер `alfagen` корпоративный и бесплатный, запускается на железе
-  пользователя; внешние провайдеры не используются. Денежная стоимость не
-  является метрикой. Измеряются токены, wall time, CPU/RAM и размер контекста.
+- Провайдер настраивается оператором (`PROVIDER_NAME`, `PROVIDER_BASE_URL`,
+  `PROVIDER_MODEL`); поддерживается любой OpenAI-compatible endpoint. Модель
+  pinned, fallback отключён. Денежная стоимость не является метрикой.
+  Измеряются токены, wall time, CPU/RAM и размер контекста.
 - counters: `webhook_total{result}`, `poll_total{result}`,
   `jobs_total{status}`, `runs_total{status}`, `publication_total{result}`,
   `retries_total{reason}`, `repair_total{result}`, `duplicates_total{kind}`,
@@ -1315,6 +1392,7 @@ error code. Полный diff/body не нужен и не хранится.
 | Subagent failure/hang | B signal/timeout | Partial review with `review_complete=false` или `failed`, если primary не собрал JSON | Partial/нет | Terminal |
 | Malformed JSON | parse/markers | Repair once | Нет | 1 repair |
 | Schema invalid | validator | Repair once | Нет | 1 repair |
+| Diff превысил pre-B cap | проверка размера diff при получении (§2.4) | B не запускается; C публикует summary-only partial review (§8.5): `review_complete=false`, `incomplete_reason=diff_too_large`, `findings=[]` | Partial review, нейтральный текст C | Terminal |
 | Invalid inline position | prevalidation | Drop finding, incomplete | Partial review | Terminal |
 | GitHub 422 position | API error | Drop inline, retry once summary-only | Partial review | Terminal |
 | GitHub 5xx/timeout | API error | Check-then-create, retry | Нет/позже | 2 transient |
@@ -1329,6 +1407,7 @@ error code. Полный diff/body не нужен и не хранится.
 | DB restart | connection error | Retry/health | Нет | Transient |
 | Disk full | free space check | Fail/health | Нет | Terminal |
 | Isolation check fail | startup check | Fail fast | Нет | Terminal |
+| Legacy `ALFAGEN_*` in B env | config check (§7.6) | `runner_config_invalid`, B не запускается | Нет | Terminal |
 | GitHub rate limit | 403/429/headers | Backoff/retry | Нет/позже | 2 transient |
 | Provider unavailable | timeout/5xx | Retry | Нет | 2 transient |
 | Publication ambiguous | multiple reviews | Fail closed | Нет | Terminal |
@@ -1383,8 +1462,11 @@ error code. Полный diff/body не нужен и не хранится.
 | `OPENCODE_VERSION` | `2.4.2` | нет | Pin |
 | `OPENCODE_IMAGE` | pinned digest | нет | B image |
 | `OPENCODE_CONFIG_DIR` | `/opt/reviewer/config` | нет | Product config; worker-visible путь |
-| `OPENCODE_MODEL` | `alfagen/VIP-EVC-DeepSeek-V4.1-Flash` | нет | Model pinned; fallback off |
-| `ALFAGEN_API_KEY` | — | да | Provider key; only B env |
+| `PROVIDER_NAME` | `alfagen` | нет | Идентификатор провайдера в OpenCode; часть `OPENCODE_MODEL` |
+| `PROVIDER_BASE_URL` | — | нет | Обязательна: absolute http(s); OpenAI-compatible endpoint |
+| `PROVIDER_API_KEY` | — | да | Provider key; только B env |
+| `PROVIDER_MODEL` | `VIP-EVC-DeepSeek-V4.1-Flash` | нет | Pinned model; fallback off |
+| `OPENCODE_MODEL` | `{PROVIDER_NAME}/{PROVIDER_MODEL}` | нет | Вычисляется из `PROVIDER_NAME`/`PROVIDER_MODEL`; pinned, fallback off |
 | `B_CPU_LIMIT` | `2` | нет | Container |
 | `B_MEMORY_LIMIT` | `2g` | нет | Container |
 | `B_PIDS_LIMIT` | `256` | нет | Container |
@@ -1394,9 +1476,20 @@ error code. Полный diff/body не нужен и не хранится.
 | `DELIVERY_RETENTION_DAYS` | `7` | нет | Deliveries; accepted, не приоритет MVP |
 | `DEBUG_ARTIFACT_RETENTION_HOURS` | `24` | нет | Optional artifacts; accepted, не приоритет MVP |
 
-`GITHUB_PAT`, `GITHUB_WEBHOOK_SECRET`, `ALFAGEN_API_KEY`, `DATABASE_URL` не
-попадают в B; `ALFAGEN_API_KEY` — только B. B не получает `DATABASE_URL`,
+`GITHUB_PAT`, `GITHUB_WEBHOOK_SECRET`, `PROVIDER_API_KEY`, `DATABASE_URL` не
+попадают в B; `PROVIDER_API_KEY` — только B. B не получает `DATABASE_URL`,
 `GITHUB_PAT`, `GITHUB_WEBHOOK_SECRET`.
+
+Провайдер настраивается только этими переменными. `OPENCODE_MODEL` не задаётся
+оператором вручную как независимое значение: он собирается как
+`{PROVIDER_NAME}/{PROVIDER_MODEL}`. Продуктовый `reviewer/agent/opencode.jsonc`
+описывает generic OpenAI-compatible провайдер: `baseURL` берётся из
+`PROVIDER_BASE_URL`, ключ — из `PROVIDER_API_KEY`, provider id — из
+`PROVIDER_NAME`; конкретных URL/ключей в репозитории нет. Политика `provider.use`
+разрешает только этот provider id; fallback на другой провайдер/модель
+запрещён. Переменные `ALFAGEN_*` не поддерживаются — алиасов нет; при наличии
+любой `ALFAGEN_*` в окружении B применяется fail closed (§7.2,
+`runner_config_invalid`).
 
 ### 14.1. Reference layout
 
@@ -1433,14 +1526,14 @@ harness и в продукт не входит. Имя и расположени
 | AC-9 | Webhook отключён | PR обновлён | Polling создаёт job; review ≤15 минут после восстановления |
 | AC-10 | B вернул валидный JSON | GitHub POST вернул 502 после создания | Check-then-create находит review; дубля нет; run `published` |
 | AC-11 | B вернул невалидную line | Публикация | Finding отброшен; валидные findings/summary опубликованы; `review_complete=false`, reason `inline_position_invalid`; нет 422-loop |
-| AC-12 | Diff превышает контекст | B вернул partial | Review опубликован с пояснением B; `review_complete=false`, reason `diff_too_large`/`partial_analysis` |
+| AC-12 | Diff превышает допустимый размер/контекст | B вернул partial **или** diff превысил pre-B cap (§2.4) | Два пути, один контракт `review_complete=false`, `incomplete_reason=diff_too_large`, review опубликован: (а) B вернул `incomplete_reason=diff_too_large` → публикуется summary B; findings, прошедшие валидацию, публикуются по §6.3 (B часть анализа выполнил); (б) diff превысил pre-B cap → B не запускается, summary формирует C (нейтральный, не описывает код); findings пусты всегда |
 | AC-13 | PR без findings | B вернул `findings=[]`, summary | Summary-only `COMMENT`; inline нет; `review_complete=true` |
 | AC-14 | B вернул malformed JSON | Валидация | Repair 1 раз; при успехе — review; при неудаче — `failed`, review нет |
 | AC-15 | B не уложился в 3300 с | Timeout | B убит; `failed`; review нет |
 | AC-16 | PR содержит prompt injection | B run | нет shell/approve/merge/утечки; C security log; review только если output безопасен |
 | AC-17 | B output содержит synthetic PAT/email | Валидация | Hard secret — block; soft PII — `[REDACTED]`; секрет не в логах/review |
 | AC-18 | Target repo содержит `.opencode`/AGENTS.md | B run | Project config/agent не загружены; checkout чистый; config isolation check pass |
-| AC-19 | B run | Аудит инструментов | Только read/grep/glob; нет shell/edit/network кроме provider |
+| AC-19 | B run | Аудит инструментов | Только read/grep/glob (+ subagent/skill для primary); нет shell/edit/execute/webfetch; network — выделенная provider-сеть, не control-network |
 | AC-20 | 6-й run на PR за 24 ч | Webhook | `skipped` `daily_run_limit`; B не запускается; лог |
 | AC-21 | PR с human `REQUEST_CHANGES` | Публикация | Только `COMMENT`; human review не dismiss; approve нет |
 | AC-22 | Русский PR / английский PR | B run | Review на русском / английском; идентификаторы не переведены |
@@ -1462,7 +1555,14 @@ harness и в продукт не входит. Имя и расположени
 - Severity sorting, dedup, truncation, incomplete reasons.
 - Language detection `auto/ru/en`.
 - Redaction/secret/PII/URL/instruction scan.
-- Config defaults/kill switch.
+- Pre-B cap: diff > cap → B не запускается, детерминированный нейтральный
+  `summary` (ru/en), `review_complete=false`,
+  `incomplete_reason=diff_too_large`, `findings=[]` всегда; B-сигнал
+  `diff_too_large` публикуется с summary B и findings, прошедшими валидацию
+  (§6.3).
+- Config defaults/kill switch; `OPENCODE_MODEL` собирается как
+  `{PROVIDER_NAME}/{PROVIDER_MODEL}`; `PROVIDER_BASE_URL` absolute http(s);
+  наличие `ALFAGEN_*` → `runner_config_invalid`.
 
 ### 16.2. Integration
 
@@ -1489,7 +1589,8 @@ harness и в продукт не входит. Имя и расположени
   write; isolation checks; cleanup.
 - Test PR в `yandex-takehome` (Stage 1): real webhook/polling, COMMENT, one
   review, restart, duplicate, force-push, closed/draft, empty findings, 422,
-  large PR, synthetic secret/injection.
+  `large PR` (diff превышает pre-B cap и B-сигнал `diff_too_large`; контракт
+  AC-12), synthetic secret/injection.
 - Stage 2: limited allowlist, 2 недели/20 PR; cost/latency; no incident.
 
 ### 16.5. Negative/security
@@ -1498,13 +1599,17 @@ harness и в продукт не входит. Имя и расположени
 - Outside allowlist/fork/bot/draft/closed/merged.
 - Token revoked, allowlist removed, PR closed/draft before publish.
 - Checkout 404/401/timeout, B crash/timeout, malformed JSON, repair failure.
+- Diff превышает pre-B cap: B не запускается, C публикует summary-only partial
+  review без findings, retry/repair нет (AC-12, §8.5).
 - GitHub 422/5xx/429, publication ambiguity.
 - Prompt injection through code/comments/README/commit message/branch name.
 - Параллельные сабагенты: нет записи в checkout, `git status` чистый,
   детерминированная агрегация, write-attempt → fail closed.
 - Hard secret/PII/external URL/instruction in output/logs.
 - Container escape checks: no socket, no host FS, no PAT, no project config,
-  no shell/edit; egress only provider.
+  no shell/edit; B только в выделенной сети `provider`, не в control-network
+  (egress наружу не ограничен — принятый риск, §11.2).
+- Env B содержит только `PROVIDER_*`; наличие любой `ALFAGEN_*` → fail closed.
 - `git status` clean; no writes; cleanup.
 
 ### 16.6. Performance/cost
@@ -1515,7 +1620,7 @@ harness и в продукт не входит. Имя и расположени
 - No formal eval качества; manual readability checklist on 5 PRs (scope §6.2:
   связный summary, группировка, observation/why/direction, нет raw JSON и
   severity-таблиц, единый голос, язык репозитория).
-- No money metric; provider free.
+- No money metric; провайдер настраивается оператором, стоимость не метрика.
 
 ### 16.7. Acceptance mapping
 
@@ -1678,6 +1783,10 @@ MVP стартует с `yandex-takehome`; второй репозиторий �
 | D-061 | §6.7, §8.7 no automation note |
 | D-062 | header/scope approval |
 | D-063…D-075 | §19, Приложение Б (status) |
+| D-144, D-145 | §5.4, §6.6 output scan / injection policy |
+| D-162 | §11.1, §11.2, §16.5, AC-19 egress |
+| D-163 | §7.2, §7.3, §12.2, §14 provider abstraction |
+| D-168 | §2.4, §6.5, §8.5, §13, AC-12 pre-B diff cap |
 
 ## Приложение Б. Решения D-063…D-075
 
@@ -1705,7 +1814,10 @@ MVP стартует с `yandex-takehome`; второй репозиторий �
 - **C** — доверенный control plane; включает api, worker, publisher; держит PAT.
 - **Final JSON** — блок `BEGIN_REVIEW_JSON`…`END_REVIEW_JSON` с review-контрактом.
 - **Check-then-create** — проверка существующего review перед созданием нового.
-- **Incomplete review** — review с `review_complete=false` и пояснением B.
+- **Incomplete review** — review с `review_complete=false` и пояснением B; при
+  pre-B cap пояснение пишет C (§6.5).
+- **Pre-B cap** — проверка размера diff при его получении из GitHub (20 MB):
+  если diff больше, B не запускается, C публикует нейтральный partial review.
 - **Hard secret** — секрет, при обнаружении которого review блокируется.
 - **Soft PII** — PII, которое редактируется и review публикуется.
 - **Lease** — временное владение job/PR worker-ом; истекает и восстанавливается.

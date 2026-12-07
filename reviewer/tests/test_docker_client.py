@@ -14,7 +14,6 @@ from app.docker_client import (
     ContainerUsage,
     DockerClientError,
     DockerImageMissingError,
-    DockerNetworkConfigError,
     DockerSdkClient,
     _parse_created,
 )
@@ -39,8 +38,10 @@ def _spec() -> ContainerSpec:
         name="reviewer-b-run-1",
         command=("static review prompt",),
         environment={
-            "ALFAGEN_BASE_URL": "https://alfagen.example.invalid/v1",
-            "ALFAGEN_API_KEY": "test-only-provider-key",
+            "PROVIDER_NAME": "alfagen",
+            "PROVIDER_MODEL": "VIP-EVC-DeepSeek-V4.1-Flash",
+            "PROVIDER_BASE_URL": "https://alfagen.example.invalid/v1",
+            "PROVIDER_API_KEY": "test-only-provider-key",
         },
         labels={"reviewer-run": "run-1", "reviewer-pr": "owner/repo#7"},
         mounts=(
@@ -250,8 +251,10 @@ def test_create_container_maps_hardening_and_disables_config_proxy() -> None:
     assert kwargs["name"] == "reviewer-b-run-1"
     assert kwargs["command"] == ["static review prompt"]
     assert kwargs["environment"] == {
-        "ALFAGEN_BASE_URL": "https://alfagen.example.invalid/v1",
-        "ALFAGEN_API_KEY": "test-only-provider-key",
+        "PROVIDER_NAME": "alfagen",
+        "PROVIDER_MODEL": "VIP-EVC-DeepSeek-V4.1-Flash",
+        "PROVIDER_BASE_URL": "https://alfagen.example.invalid/v1",
+        "PROVIDER_API_KEY": "test-only-provider-key",
     }
     assert kwargs["labels"] == {"reviewer-run": "run-1", "reviewer-pr": "owner/repo#7"}
     assert kwargs["user"] == "10002:10002"
@@ -362,14 +365,14 @@ def test_docker_py_proxy_injection_is_controlled_by_use_config_proxy(
 
     api.create_container(
         "reviewer-b:2.4.2",
-        environment={"ALFAGEN_API_KEY": "test-only-provider-key"},
+        environment={"PROVIDER_API_KEY": "test-only-provider-key"},
         use_config_proxy=False,
     )
     disabled_env = captured[-1]["Env"]
 
     api.create_container(
         "reviewer-b:2.4.2",
-        environment={"ALFAGEN_API_KEY": "test-only-provider-key"},
+        environment={"PROVIDER_API_KEY": "test-only-provider-key"},
         use_config_proxy=True,
     )
     enabled_env = captured[-1]["Env"]
@@ -510,58 +513,40 @@ def test_ensure_network_creates_missing_network_and_handles_race() -> None:
     adapter.ensure_network("reviewer-provider")
     assert fake.networks.create_calls[0][0] == "reviewer-provider"
     assert fake.networks.create_calls[0][1]["driver"] == "bridge"
-    # F-1: the provider network is created without a NAT gateway to the host.
-    assert fake.networks.create_calls[0][1]["internal"] is True
+    # D-162: the provider network is a plain dedicated bridge; the egress
+    # restriction (``internal=True``) was removed as overkill.
+    assert "internal" not in fake.networks.create_calls[0][1]
     assert fake.networks.create_calls[0][1]["check_duplicate"] is True
 
     race = _FakeSdkClient()
     race.networks.create_conflict = True
     race.networks.internal = True
     DockerSdkClient(race).ensure_network("reviewer-provider")
+    assert race.networks.create_calls[0][1]["driver"] == "bridge"
+    assert "internal" not in race.networks.create_calls[0][1]
 
 
-def test_ensure_network_reuses_an_existing_internal_network() -> None:
+def test_ensure_network_reuses_an_existing_network_without_touching_it() -> None:
     fake = _FakeSdkClient()
     fake.networks.present = True
-    fake.networks.internal = True
+    fake.networks.internal = False
 
-    # No error and no create call: the existing internal network is reused.
+    # D-162: a plain (non-internal) existing network is accepted as-is and no
+    # create call is made.
     DockerSdkClient(fake).ensure_network("reviewer-provider")
 
     assert fake.networks.create_calls == []
 
 
-def test_ensure_network_fails_closed_on_an_existing_non_internal_network() -> None:
-    fake = _FakeSdkClient()
-    fake.networks.present = True
-    fake.networks.internal = False
-
-    with pytest.raises(DockerNetworkConfigError, match="not internal"):
-        DockerSdkClient(fake).ensure_network("reviewer-provider")
-    # It must not recreate or "fix" an operator's unsafe network silently.
-    assert fake.networks.create_calls == []
-
-
-def test_ensure_network_fails_closed_when_the_daemon_ignores_internal() -> None:
-    # A create that returns a non-internal network (daemon ignored the flag)
-    # must not be accepted: the run would have unbounded egress.
+def test_ensure_network_accepts_a_daemon_that_stores_non_internal() -> None:
+    # D-162: whether the daemon reports ``Internal`` true or false no longer
+    # matters; the network was created as a dedicated bridge.
     fake = _FakeSdkClient()
     fake.networks.create_internal_override = False
 
-    with pytest.raises(DockerNetworkConfigError, match="not internal"):
-        DockerSdkClient(fake).ensure_network("reviewer-provider")
-    assert fake.networks.create_calls[0][1]["internal"] is True
+    DockerSdkClient(fake).ensure_network("reviewer-provider")
 
-
-def test_ensure_network_race_into_a_non_internal_network_fails_closed() -> None:
-    # Another actor created the network between get/create and it is not
-    # internal: the race path must still reject it.
-    fake = _FakeSdkClient()
-    fake.networks.create_conflict = True
-    fake.networks.internal = False
-
-    with pytest.raises(DockerNetworkConfigError, match="not internal"):
-        DockerSdkClient(fake).ensure_network("reviewer-provider")
+    assert fake.networks.create_calls[0][1]["driver"] == "bridge"
 
 
 def test_ensure_network_errors_are_wrapped() -> None:
@@ -574,6 +559,18 @@ def test_ensure_network_errors_are_wrapped() -> None:
     fake.networks.create_error = DockerException("create failed")
     with pytest.raises(DockerClientError):
         DockerSdkClient(fake).ensure_network("reviewer-provider")
+
+
+def test_ensure_network_race_into_a_network_created_elsewhere_is_accepted() -> None:
+    # Another actor created the network between get/create: the race path
+    # re-reads it and accepts it (D-162 removed the internal check).
+    fake = _FakeSdkClient()
+    fake.networks.create_conflict = True
+    fake.networks.internal = False
+
+    DockerSdkClient(fake).ensure_network("reviewer-provider")
+
+    assert fake.networks.create_calls[0][1]["driver"] == "bridge"
 
 
 def test_remove_run_containers_filters_and_ignores_not_found() -> None:

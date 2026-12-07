@@ -37,3 +37,19 @@ fi
 if [ -n "${SSL_CERT_FILE:-}" ]; then
     export SSL_CERT_FILE
 fi
+
+# The provider contract (D-163). Any OpenAI-compatible endpoint is addressed by
+# base URL + key, and the model reference is built from name/model. The B
+# entrypoint calls this after sourcing this file; keeping it a function means
+# sourcing b-env.sh alone (tests, probes) does not require provider values.
+# Values are never echoed: only the variable names appear in the error.
+b_require_provider_env() {
+    for name in PROVIDER_NAME PROVIDER_MODEL PROVIDER_BASE_URL PROVIDER_API_KEY; do
+        eval "value=\${$name:-}"
+        if [ -z "$value" ]; then
+            echo "refusing to start B: $name is required in B" >&2
+            return 1
+        fi
+    done
+    return 0
+}
