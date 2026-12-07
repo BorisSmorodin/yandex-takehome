@@ -4,10 +4,9 @@
 приёмки W3 (`1344` теста). Если код меняется — диаграммы правятся в той же
 задаче.
 
-Mermaid-блок — источник истины: GitHub рендерит его сам. Рядом с каждым блоком
-лежит PNG из `diagrams/` — та же схема для просмотра вне GitHub (PDF, IDE,
-слайды). PNG собраны из этих же блоков через `@mermaid-js/mermaid-cli` 12.2.0
-(`-b white --scale 2`); при правке схемы PNG пересобирается.
+Схемы — mermaid-блоки: GitHub рендерит их сам, а текст диффится построчно.
+Локально рендер проверяется `@mermaid-js/mermaid-cli` 12.2.0
+(`mmdc -i <block>.mmd -o /tmp/check.png -b white --scale 2`).
 
 ## Содержание
 
@@ -58,7 +57,6 @@ flowchart LR
     Worker -->|"POST /reviews<br/>event=COMMENT"| GH
 ```
 
-![Компоненты и границы доверия](diagrams/components.png)
 
 **Границы доверия**
 
@@ -107,7 +105,6 @@ sequenceDiagram
     W->>W: cleanup checkout + container
 ```
 
-![Сквозной поток: от PR до review](diagrams/review-flow.png)
 
 ## 3. Жизненный цикл job и run
 
@@ -127,7 +124,6 @@ stateDiagram-v2
     }
 ```
 
-![Состояния job](diagrams/job-states.png)
 
 Run проходит больше стадий — они видны в логах и в `runs.status`:
 
@@ -150,7 +146,6 @@ stateDiagram-v2
     superseded --> [*]
 ```
 
-![Состояния run](diagrams/run-states.png)
 
 ## 4. Что B видит и чего не видит
 
@@ -178,7 +173,6 @@ flowchart LR
     B -. "не получает" .-> F
 ```
 
-![Что B получает и чего не получает](diagrams/b-boundaries.png)
 
 ## 5. Публикация: почему не бывает дублей
 
@@ -198,7 +192,6 @@ flowchart LR
     Retry --> List
 ```
 
-![Публикация review без дублей](diagrams/publication.png)
 
 ## 6. Отказы и что происходит
 
@@ -230,7 +223,6 @@ flowchart LR
     Recon --> Op
 ```
 
-![Наблюдаемость](diagrams/observability.png)
 
 ## 8. Retention
 
@@ -249,6 +241,5 @@ flowchart LR
     Sweep --> Dr["fs · run-каталоги<br/>> 24 ч"]
 ```
 
-![Retention и sweeper](diagrams/retention.png)
 
 Каждый purge-этап изолирован: падение одного не останавливает остальные.
