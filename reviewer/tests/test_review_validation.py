@@ -8,8 +8,11 @@ from typing import cast
 import pytest
 from app.diff_paths import changed_paths_from_diff
 from app.review_schema import (
+    MAX_FINDING_MESSAGE_CHARS,
+    MAX_FINDING_TITLE_CHARS,
     MAX_FINDINGS,
     MAX_INLINE_FINDINGS,
+    MAX_SUMMARY_CHARS,
     IncompleteReason,
     ReviewJson,
     Severity,
@@ -612,6 +615,60 @@ def test_caps_from_settings_are_clamped() -> None:
 
     assert caps.max_findings == 3
     assert caps.max_inline_findings == 2
+
+
+def test_text_caps_from_settings_are_clamped_to_schema_maxima() -> None:
+    from app.config import load_settings
+
+    settings = load_settings(
+        {
+            "MAX_SUMMARY_CHARS": "999999",
+            "MAX_FINDING_MESSAGE_CHARS": "999999",
+            "MAX_FINDING_TITLE_CHARS": "999999",
+        }
+    )
+
+    caps = ReviewCaps.from_settings(settings)
+
+    assert caps.max_summary_chars == MAX_SUMMARY_CHARS
+    assert caps.max_finding_message_chars == MAX_FINDING_MESSAGE_CHARS
+    assert caps.max_finding_title_chars == MAX_FINDING_TITLE_CHARS
+
+
+@pytest.mark.parametrize(
+    ("env", "field"),
+    [
+        ({"MAX_SUMMARY_CHARS": "10"}, "summary"),
+        ({"MAX_FINDING_TITLE_CHARS": "5"}, "findings[0].title"),
+        ({"MAX_FINDING_MESSAGE_CHARS": "10"}, "findings[0].message"),
+    ],
+)
+def test_configured_text_caps_reject_overlong_values(
+    env: dict[str, str],
+    field: str,
+) -> None:
+    from app.config import load_settings
+
+    settings = load_settings(env)
+    caps = ReviewCaps.from_settings(settings)
+
+    result = _validate(valid_response(), caps=caps)
+
+    assert result.ok is False
+    assert result.error_code is ReviewErrorCode.SCHEMA_INVALID
+    assert field in {issue.field for issue in result.issues}
+    assert result.repair is not None
+
+
+def test_default_text_caps_accept_the_fixture_review() -> None:
+    from app.config import load_settings
+
+    caps = ReviewCaps.from_settings(load_settings({}))
+
+    result = _validate(valid_response(), caps=caps)
+
+    assert result.ok is True
+    assert result.review is not None
 
 
 def test_existing_incomplete_reason_wins_by_priority() -> None:

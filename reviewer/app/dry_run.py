@@ -43,6 +43,7 @@ from app.diff_paths import changed_paths_from_diff
 from app.executor import ReviewExecutor
 from app.github import PullRequestInfo
 from app.inputs import build_comments_payload, build_pr_payload, build_task_payload
+from app.observability import configure_logging_from_env
 from app.review_validation import ReviewContext
 from app.runner import OpenCodeRunner, RunnerRequest, RunnerResult
 from app.worker import ExecutionResult, ExecutionStatus, RunContext
@@ -51,6 +52,9 @@ logger = logging.getLogger(__name__)
 
 DRY_RUN_REPO: Final[str] = "dry-run/local"
 DRY_RUN_PR_NUMBER: Final[int] = 1
+# Default synthetic PR text: English, so ``auto`` resolves to ``DEFAULT_REVIEW_LANGUAGE``.
+DRY_RUN_PR_TITLE: Final[str] = "Local dry-run fixture"
+DRY_RUN_PR_BODY: Final[str] = ""
 DEFAULT_ARTIFACT_DIR: Final[str] = "dry-run-artifacts"
 _SHA_RE: Final[re.Pattern[str]] = re.compile(r"^[0-9a-f]{40}$")
 
@@ -71,6 +75,11 @@ class DryRunOptions:
 
     repo: Path | None = None
     repo_name: str = DRY_RUN_REPO
+    # Synthetic PR title/body for the fixture ``pr.json``. They only affect the
+    # C-side language decision (spec §6.4); the fixture B response is injected
+    # with ``final_text``.
+    pr_title: str = DRY_RUN_PR_TITLE
+    pr_body: str = DRY_RUN_PR_BODY
     base_sha: str | None = None
     head_sha: str | None = None
     runner: Literal["fixture", "real"] = "fixture"
@@ -266,6 +275,8 @@ def _fixture_pr(
     repo_name: str,
     base_sha: str,
     head_sha: str,
+    title: str = DRY_RUN_PR_TITLE,
+    body: str = DRY_RUN_PR_BODY,
 ) -> PullRequestInfo:
     return PullRequestInfo(
         repo_full_name=repo_name,
@@ -277,8 +288,8 @@ def _fixture_pr(
         state="open",
         draft=False,
         merged=False,
-        title="Local dry-run fixture",
-        body="",
+        title=title,
+        body=body,
         author_login="dry-run",
         html_url="",
         additions=0,
@@ -296,6 +307,8 @@ async def _prepare_inputs(
     repo_path: Path,
     base_sha: str,
     head_sha: str,
+    pr_title: str,
+    pr_body: str,
 ) -> RunPaths:
     paths = await checkout.prepare(
         run_id=run_id,
@@ -306,7 +319,14 @@ async def _prepare_inputs(
         ("diff", "--no-color", "--no-ext-diff", base_sha, head_sha),
         cwd=repo_path,
     )
-    pr = _fixture_pr(repo_name=repo_name, base_sha=base_sha, head_sha=head_sha)
+    pr = _fixture_pr(
+        repo_name=repo_name,
+        base_sha=base_sha,
+        head_sha=head_sha,
+        title=pr_title,
+        body=pr_body,
+    )
+    pr_payload = build_pr_payload(pr)
     await checkout.write_inputs(
         run_id,
         task=build_task_payload(
@@ -316,8 +336,9 @@ async def _prepare_inputs(
             pr_number=DRY_RUN_PR_NUMBER,
             head_sha=head_sha,
             dry_run=True,
+            pr_payload=pr_payload,
         ),
-        pr=build_pr_payload(pr),
+        pr=pr_payload,
         diff=diff,
         comments=build_comments_payload(()),
     )
@@ -397,6 +418,8 @@ async def run_dry_run(
             repo_path=repo_path,
             base_sha=base_sha,
             head_sha=head_sha,
+            pr_title=options.pr_title,
+            pr_body=options.pr_body,
         )
         now = datetime.now(UTC)
         context = RunContext(
@@ -408,7 +431,6 @@ async def run_dry_run(
             base_ref="main",
             base_sha=base_sha,
             paths=paths,
-            review_language=settings.review_language,
             dry_run=True,
             deadline=now + timedelta(seconds=settings.run_timeout_seconds),
             started_at=now,
@@ -442,6 +464,16 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--repo", type=Path, help="existing local repository path")
     parser.add_argument("--repo-name", default=DRY_RUN_REPO, help="owner/name used in the review")
+    parser.add_argument(
+        "--pr-title",
+        default=DRY_RUN_PR_TITLE,
+        help="synthetic PR title for the language decision (spec §6.4)",
+    )
+    parser.add_argument(
+        "--pr-body",
+        default=DRY_RUN_PR_BODY,
+        help="synthetic PR body for the language decision (spec §6.4)",
+    )
     parser.add_argument("--base-sha", help="base commit SHA (default: head^)")
     parser.add_argument("--head-sha", help="PR head SHA (default: repo HEAD)")
     parser.add_argument(
@@ -475,14 +507,13 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s %(levelname)s %(name)s %(message)s",
-    )
+    configure_logging_from_env("worker")
     arguments = _parser().parse_args(argv)
     options = DryRunOptions(
         repo=arguments.repo,
         repo_name=arguments.repo_name,
+        pr_title=arguments.pr_title,
+        pr_body=arguments.pr_body,
         base_sha=arguments.base_sha,
         head_sha=arguments.head_sha,
         runner=arguments.runner,

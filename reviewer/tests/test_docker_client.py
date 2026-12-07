@@ -11,9 +11,14 @@ import pytest
 from app.docker_client import (
     ContainerMount,
     ContainerSpec,
+    ContainerUsage,
     DockerClientError,
     DockerImageMissingError,
     DockerSdkClient,
+    _parse_created,
+)
+from app.docker_client import (
+    _SdkContainer as _SdkContainerForTest,
 )
 from docker import APIClient
 from docker.errors import APIError, DockerException, ImageNotFound, NotFound
@@ -73,6 +78,13 @@ class _FakeSdkContainer:
         self.started = 0
         self.stopped: list[int] = []
         self.removed: list[bool] = []
+        self.attrs: dict[str, Any] = {}
+        self.stats_result: object = {}
+        self.stats_error: Exception | None = None
+
+    def stats(self, *, stream: bool) -> object:
+        self._maybe_raise("stats")
+        return self.stats_result
 
     def _maybe_raise(self, name: str) -> None:
         error = self.errors.get(name)
@@ -149,6 +161,16 @@ class _FakeContainerCollection:
         self.create_error: Exception | None = None
         self.list_error: Exception | None = None
         self.stale: list[_FakeSdkContainer] = []
+        self.by_id: dict[str, _FakeSdkContainer] = {}
+        self.get_error: Exception | None = None
+
+    def get(self, container_id: str) -> _FakeSdkContainer:
+        if self.get_error is not None:
+            raise self.get_error
+        try:
+            return self.by_id[container_id]
+        except KeyError:
+            raise NotFound("container not found") from None
 
     @staticmethod
     def _proxy_environment(kwargs: dict[str, Any]) -> dict[str, str]:
@@ -528,3 +550,229 @@ def test_close_delegates_to_sdk_client() -> None:
     DockerSdkClient(fake).close()
 
     assert fake.closed is True
+
+
+def _sdk_container(
+    container_id: str = "c-1",
+    *,
+    run_id: str | None = None,
+    created: str | None = None,
+    running: bool | None = None,
+    include_config: bool = True,
+) -> _FakeSdkContainer:
+    """Build a fake container with the realistic docker-py ``attrs`` shape.
+
+    The inspect payload returned by ``containers.list()`` nests user labels
+    under ``Config.Labels``; there is no top-level ``Labels`` key (F-1/F-2).
+    """
+    container = _FakeSdkContainer()
+    container.id = container_id
+    attrs: dict[str, Any] = {
+        "Id": container_id,
+        "State": {"Running": bool(running)},
+    }
+    if include_config:
+        labels: dict[str, str] = {}
+        if run_id is not None:
+            labels["reviewer-run"] = run_id
+        attrs["Config"] = {"Labels": labels}
+    if created is not None:
+        attrs["Created"] = created
+    container.attrs = attrs
+    return container
+
+
+def test_list_run_containers_parses_labels_created_and_state() -> None:
+    fake = _FakeSdkClient()
+    fake.containers.stale = [
+        _sdk_container(
+            "c-1",
+            run_id="00000000-0000-0000-0000-000000000001",
+            created="2026-11-01T10:00:00.123456789Z",
+            running=True,
+        ),
+        _sdk_container("c-2", run_id="not-a-uuid", created=None),
+    ]
+    adapter = DockerSdkClient(fake)
+
+    refs = adapter.list_run_containers()
+
+    assert fake.containers.list_calls[0]["filters"] == {"label": "reviewer-run"}
+    assert len(refs) == 2
+    first, second = refs
+    assert first.container_id == "c-1"
+    assert first.run_id == UUID("00000000-0000-0000-0000-000000000001")
+    assert first.created_at is not None
+    assert first.created_at.isoformat() == "2026-11-01T10:00:00.123456+00:00"
+    assert first.running is True
+    assert second.run_id is None
+    assert second.created_at is None
+    assert second.running is False
+
+
+def test_list_run_containers_reads_labels_from_config_not_top_level() -> None:
+    """Regression for F-1: docker-py exposes labels under ``Config.Labels``."""
+    fake = _FakeSdkClient()
+    stale = _sdk_container(
+        "c-1",
+        run_id="00000000-0000-0000-0000-000000000001",
+        created="2026-11-01T10:00:00.123456789Z",
+        running=True,
+    )
+    # No top-level Labels key exists in a real inspect payload.
+    assert "Labels" not in stale.attrs
+    assert stale.attrs["Config"]["Labels"] == {
+        "reviewer-run": "00000000-0000-0000-0000-000000000001"
+    }
+    fake.containers.stale = [stale]
+
+    refs = DockerSdkClient(fake).list_run_containers()
+
+    assert len(refs) == 1
+    ref = refs[0]
+    assert ref.run_id == UUID("00000000-0000-0000-0000-000000000001")
+    assert ref.created_at is not None
+    assert ref.created_at.isoformat() == "2026-11-01T10:00:00.123456+00:00"
+    assert ref.running is True
+
+
+def test_list_run_containers_without_config_does_not_fail() -> None:
+    """Regression for F-1: a missing ``Config`` yields ``run_id=None``, no error."""
+    fake = _FakeSdkClient()
+    stale = _sdk_container("c-1", include_config=False, created=None, running=False)
+    assert "Config" not in stale.attrs
+    fake.containers.stale = [stale]
+
+    refs = DockerSdkClient(fake).list_run_containers()
+
+    assert len(refs) == 1
+    assert refs[0].container_id == "c-1"
+    assert refs[0].run_id is None
+    assert refs[0].created_at is None
+    assert refs[0].running is False
+
+
+def test_list_run_containers_falls_back_to_top_level_labels() -> None:
+    """Compatibility: a payload that only has a top-level ``Labels`` still parses."""
+    fake = _FakeSdkClient()
+    legacy = _FakeSdkContainer()
+    legacy.id = "c-legacy"
+    legacy.attrs = {
+        "Id": "c-legacy",
+        "Labels": {"reviewer-run": "00000000-0000-0000-0000-000000000002"},
+    }
+    fake.containers.stale = [legacy]
+
+    refs = DockerSdkClient(fake).list_run_containers()
+
+    assert len(refs) == 1
+    assert refs[0].run_id == UUID("00000000-0000-0000-0000-000000000002")
+
+
+def test_run_container_search_uses_the_shared_label_filter() -> None:
+    """``remove_run_containers`` and ``list_run_containers`` share one lookup."""
+    fake = _FakeSdkClient()
+    fake.containers.stale = [
+        _sdk_container(
+            "c-1",
+            run_id="00000000-0000-0000-0000-000000000001",
+            created="2026-11-01T10:00:00Z",
+        )
+    ]
+    adapter = DockerSdkClient(fake)
+
+    adapter.list_run_containers()
+    adapter.remove_run_containers(UUID("00000000-0000-0000-0000-000000000001"))
+
+    assert fake.containers.list_calls == [
+        {"all": True, "filters": {"label": "reviewer-run"}},
+        {
+            "all": True,
+            "filters": {"label": "reviewer-run=00000000-0000-0000-0000-000000000001"},
+        },
+    ]
+
+
+def test_list_run_containers_errors_are_wrapped() -> None:
+    fake = _FakeSdkClient()
+    fake.containers.list_error = DockerException("list failed")
+    with pytest.raises(DockerClientError):
+        DockerSdkClient(fake).list_run_containers()
+
+
+def test_remove_container_is_idempotent() -> None:
+    fake = _FakeSdkClient()
+    target = _sdk_container("c-9")
+    fake.containers.by_id["c-9"] = target
+    adapter = DockerSdkClient(fake)
+
+    assert adapter.remove_container("c-9") is True
+    assert target.removed == [True]
+
+    assert adapter.remove_container("missing") is False
+
+
+def test_remove_container_errors_are_wrapped() -> None:
+    fake = _FakeSdkClient()
+    target = _sdk_container("c-9")
+    target.errors["remove"] = DockerException("remove failed")
+    fake.containers.by_id["c-9"] = target
+    with pytest.raises(DockerClientError):
+        DockerSdkClient(fake).remove_container("c-9")
+
+
+def test_parse_created_is_defensive() -> None:
+    assert _parse_created("2026-11-01T10:00:00Z") is not None
+    assert _parse_created("2026-11-01T10:00:00.123456+00:00") is not None
+    assert _parse_created("not-a-date") is None
+    assert _parse_created(None) is None
+    assert _parse_created(12345) is None
+
+
+def test_usage_maps_cpu_and_peak_memory_in_spec_units() -> None:
+    sdk = _FakeSdkContainer()
+    sdk.stats_result = {
+        "cpu_stats": {"cpu_usage": {"total_usage": 4_200_000_000}},  # 4200 ms
+        "memory_stats": {"peak": 300 * 1024 * 1024},  # 300 MiB
+    }
+    container = _SdkContainerForTest(sdk)
+
+    usage = container.usage()
+
+    assert usage == ContainerUsage(cpu_ms=4200, peak_memory_mb=300)
+
+
+def test_usage_falls_back_to_max_usage_for_peak_memory() -> None:
+    sdk = _FakeSdkContainer()
+    sdk.stats_result = {
+        "cpu_stats": {"cpu_usage": {"total_usage": 1_000_000}},
+        "memory_stats": {"max_usage": 64 * 1024 * 1024},
+    }
+
+    usage = _SdkContainerForTest(sdk).usage()
+
+    assert usage is not None
+    assert usage.cpu_ms == 1
+    assert usage.peak_memory_mb == 64
+
+
+def test_usage_returns_none_on_daemon_error() -> None:
+    sdk = _FakeSdkContainer()
+    sdk.stats_error = DockerException("stats unsupported")
+
+    assert _SdkContainerForTest(sdk).usage() is None
+
+
+def test_usage_returns_none_when_stats_have_no_usable_fields() -> None:
+    sdk = _FakeSdkContainer()
+    sdk.stats_result = {"cpu_stats": {}, "memory_stats": {}}
+
+    assert _SdkContainerForTest(sdk).usage() is None
+
+
+def test_usage_tolerates_bool_values() -> None:
+    """``bool`` is an ``int``; a daemon returning a bool must not become a number."""
+    sdk = _FakeSdkContainer()
+    sdk.stats_result = {"cpu_stats": {"cpu_usage": {"total_usage": True}}}
+
+    assert _SdkContainerForTest(sdk).usage() is None

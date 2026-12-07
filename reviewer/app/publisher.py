@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import Final
+from uuid import UUID
 
 from app.config import Settings
 from app.diff_positions import DiffPositions
@@ -43,20 +44,24 @@ from app.github import (
     ReviewInfo,
     ReviewPublicationProvider,
 )
+from app.metrics import inc_counter
+from app.observability import log_event
 from app.output_safety import OutputSafety, SafetyBlockReason
 from app.review_schema import (
     INCOMPLETE_REASON_PRIORITY,
-    MAX_FINDINGS,
     MAX_INLINE_FINDINGS,
     Finding,
     IncompleteReason,
     ReviewJson,
 )
+from app.review_validation import ReviewCaps
 from app.webhook_payload import repo_in_allowlist
 
 logger = logging.getLogger(__name__)
 
 LOOKBACK_BEFORE_RUN: Final[timedelta] = timedelta(minutes=5)
+# Schema default; kept as a public alias. The effective inline cap comes from
+# settings via ReviewCaps (D-133), so this constant is documentation only.
 MAX_INLINE_COMMENTS: Final[int] = MAX_INLINE_FINDINGS
 
 # Stable publication failure/skip reasons. They are safe to log and persist.
@@ -96,6 +101,9 @@ class PublicationRequest:
     diff: bytes | str
     started_at: datetime
     review_id: int | None = None
+    # Run identifier used only for security/audit log correlation (spec §12.1).
+    # Optional so publisher unit tests and dry-run callers can omit it.
+    run_id: UUID | None = None
 
 
 @dataclass(frozen=True)
@@ -150,6 +158,10 @@ class Publisher:
         self._github = github
         self._safety = safety if safety is not None else OutputSafety(settings)
         self._clock = clock if clock is not None else (lambda: datetime.now(UTC))
+        # D-133: the publisher repeats the caps as defence in depth. It reads
+        # the same configured values as validation; the schema constants stay
+        # the absolute maximums through ReviewCaps.normalized().
+        self._caps = ReviewCaps.from_settings(settings)
 
     async def publish(self, request: PublicationRequest) -> PublicationResult:
         repo = request.repo_full_name.strip().lower()
@@ -196,7 +208,12 @@ class Publisher:
         if lookup.failure is not None:
             return lookup.failure
         if lookup.review is not None:
-            logger.info(
+            _record_redactions(prepared.redacted_count)
+            inc_counter("duplicates_total", {"kind": "review"})
+            _log_publication(
+                logger,
+                logging.INFO,
+                "published",
                 "publication_existing repo=%s pr=%s head_sha=%s review_id=%s "
                 "inline=%s dropped=%s redacted=%s incomplete=%s",
                 repo,
@@ -209,6 +226,15 @@ class Publisher:
                 prepared.incomplete_reason.value
                 if prepared.incomplete_reason is not None
                 else "none",
+                request=request,
+                status="published",
+                stage="published_existing",
+                review_id=lookup.review.id,
+                review_url=lookup.review.html_url,
+                review_complete=prepared.review_complete,
+                incomplete_reason=_incomplete(prepared.incomplete_reason),
+                redacted_count=prepared.redacted_count,
+                dropped_findings=prepared.dropped_inline,
             )
             return self._published(
                 lookup.review,
@@ -255,7 +281,11 @@ class Publisher:
         except GitHubError as exc:
             return self._github_failure(exc, prepared=prepared)
 
-        logger.info(
+        _record_redactions(prepared.redacted_count)
+        _log_publication(
+            logger,
+            logging.INFO,
+            "published",
             "publication_created repo=%s pr=%s head_sha=%s review_id=%s inline=%s "
             "dropped=%s redacted=%s incomplete=%s",
             repo,
@@ -266,6 +296,15 @@ class Publisher:
             prepared.dropped_inline,
             prepared.redacted_count,
             prepared.incomplete_reason.value if prepared.incomplete_reason is not None else "none",
+            request=request,
+            status="published",
+            stage="published",
+            review_id=created.id,
+            review_url=created.html_url,
+            review_complete=prepared.review_complete,
+            incomplete_reason=_incomplete(prepared.incomplete_reason),
+            redacted_count=prepared.redacted_count,
+            dropped_findings=prepared.dropped_inline,
         )
         return self._published(
             created,
@@ -293,7 +332,15 @@ class Publisher:
             or review.head_sha != head_sha
         ):
             return self._failure("review_context_mismatch")
-        if len(review.findings) > MAX_FINDINGS:
+        if len(review.findings) > self._caps.max_findings:
+            return self._failure(REASON_PUBLICATION_INVALID)
+        if len(review.summary) > self._caps.max_summary_chars:
+            return self._failure(REASON_PUBLICATION_INVALID)
+        if any(
+            len(finding.title) > self._caps.max_finding_title_chars
+            or len(finding.message) > self._caps.max_finding_message_chars
+            for finding in review.findings
+        ):
             return self._failure(REASON_PUBLICATION_INVALID)
         if review.review_complete and review.incomplete_reason is not None:
             return self._failure(REASON_PUBLICATION_INVALID)
@@ -306,9 +353,10 @@ class Publisher:
         request: PublicationRequest,
     ) -> _PreparedReview | PublicationResult:
         review = request.review
+        suspected_injection = review.suspected_injection
         positions = DiffPositions.parse(request.diff)
         valid_findings, dropped = positions.filter_findings(review.findings)
-        if len(valid_findings) > MAX_INLINE_COMMENTS:
+        if len(valid_findings) > self._caps.max_inline_findings:
             # T-7 already applies the cap; fail closed rather than silently
             # changing a review that bypassed validation.
             return self._failure(REASON_PUBLICATION_INVALID)
@@ -318,15 +366,28 @@ class Publisher:
             reason = _merge_reason(reason, IncompleteReason.INLINE_POSITION_INVALID)
         review_complete = reason is None
 
-        summary_scan = self._safety.scan(review.summary)
+        summary_scan = self._safety.scan(
+            review.summary,
+            suspected_injection=suspected_injection,
+        )
         if summary_scan.blocked:
-            return self._blocked(summary_scan.reasons, review_complete, reason)
+            return self._blocked(
+                request,
+                summary_scan.reasons,
+                review_complete,
+                reason,
+                suspected_injection=suspected_injection,
+                redacted_count=summary_scan.redacted_count,
+            )
 
         redacted_count = summary_scan.redacted_count
         redacted_findings: list[Finding] = []
         block_reasons: list[SafetyBlockReason] = []
         for finding in valid_findings:
-            message_scan = self._safety.scan(finding.message)
+            message_scan = self._safety.scan(
+                finding.message,
+                suspected_injection=suspected_injection,
+            )
             redacted_count += message_scan.redacted_count
             if message_scan.blocked:
                 block_reasons.extend(message_scan.reasons)
@@ -337,7 +398,34 @@ class Publisher:
                 continue
             redacted_findings.append(finding.model_copy(update={"message": redacted_text}))
         if block_reasons:
-            return self._blocked(tuple(dict.fromkeys(block_reasons)), review_complete, reason)
+            return self._blocked(
+                request,
+                tuple(dict.fromkeys(block_reasons)),
+                review_complete,
+                reason,
+                suspected_injection=suspected_injection,
+                redacted_count=redacted_count,
+            )
+        if suspected_injection:
+            # spec §6.6: even a safe publication of a flagged review emits a
+            # security event. No review text or diff content is logged.
+            _log_publication(
+                logger,
+                logging.WARNING,
+                "publication_started",
+                "publication_injection_suspected run=%s repo=%s pr=%s head_sha=%s "
+                "suspected_injection=true block_reasons=none redacted_count=%s",
+                _run_id(request),
+                request.repo_full_name.strip().lower(),
+                request.pr_number,
+                request.head_sha.strip().lower(),
+                redacted_count,
+                request=request,
+                status="running",
+                stage="injection_suspected",
+                suspected_injection=True,
+                redacted_count=redacted_count,
+            )
 
         return _PreparedReview(
             summary=summary_scan.text or "",
@@ -464,6 +552,7 @@ class Publisher:
         existing_review: bool,
         summary_only: bool,
     ) -> PublicationResult:
+        inc_counter("publication_total", {"result": "published"})
         published_at = review.submitted_at or self._now()
         return PublicationResult(
             status=PublicationStatus.PUBLISHED,
@@ -481,14 +570,40 @@ class Publisher:
 
     def _blocked(
         self,
+        request: PublicationRequest,
         reasons: Sequence[SafetyBlockReason],
         review_complete: bool,
         incomplete_reason: IncompleteReason | None,
+        *,
+        suspected_injection: bool,
+        redacted_count: int,
     ) -> PublicationResult:
         stable = tuple(dict.fromkeys(reasons))
-        logger.warning(
-            "publication_blocked reasons=%s",
+        inc_counter("publication_total", {"result": "failed"})
+        for reason in stable:
+            inc_counter("blocked_total", {"reason": reason.value})
+        _record_redactions(redacted_count)
+        _log_publication(
+            logger,
+            logging.WARNING,
+            "failed",
+            "publication_blocked run=%s repo=%s pr=%s head_sha=%s suspected_injection=%s "
+            "block_reasons=%s redacted_count=%s",
+            _run_id(request),
+            request.repo_full_name.strip().lower(),
+            request.pr_number,
+            request.head_sha.strip().lower(),
+            str(suspected_injection).lower(),
             ",".join(reason.value for reason in stable),
+            redacted_count,
+            request=request,
+            status="failed",
+            stage="output_blocked",
+            error_code=REASON_OUTPUT_BLOCKED,
+            suspected_injection=suspected_injection,
+            redacted_count=redacted_count,
+            review_complete=review_complete,
+            incomplete_reason=_incomplete(incomplete_reason),
         )
         return PublicationResult(
             status=PublicationStatus.FAILED,
@@ -496,6 +611,7 @@ class Publisher:
             error_message=REASON_OUTPUT_BLOCKED,
             review_complete=review_complete,
             incomplete_reason=incomplete_reason,
+            redacted_count=redacted_count,
             block_reasons=stable,
         )
 
@@ -528,7 +644,17 @@ class Publisher:
         *,
         prepared: _PreparedReview | None = None,
     ) -> PublicationResult:
-        logger.warning("publication_failed reason=%s", reason)
+        inc_counter("publication_total", {"result": "failed"})
+        log_event(
+            logger,
+            logging.WARNING,
+            "failed",
+            "publication_failed reason=%s",
+            reason,
+            status="failed",
+            stage="publication_failed",
+            error_code=reason,
+        )
         return PublicationResult(
             status=PublicationStatus.FAILED,
             reason=reason,
@@ -542,7 +668,19 @@ class Publisher:
         )
 
     def _retry(self, reason: str, retry_after: float | None) -> PublicationResult:
-        logger.warning("publication_retry reason=%s retry_after=%s", reason, retry_after)
+        inc_counter("publication_total", {"result": "retry"})
+        inc_counter("retries_total", {"reason": reason})
+        log_event(
+            logger,
+            logging.WARNING,
+            "failed",
+            "publication_retry reason=%s retry_after=%s",
+            reason,
+            retry_after,
+            status="retry",
+            stage="publication_retry",
+            error_code=reason,
+        )
         return PublicationResult(
             status=PublicationStatus.RETRY,
             reason=reason,
@@ -551,7 +689,17 @@ class Publisher:
         )
 
     def _skip(self, reason: str) -> PublicationResult:
-        logger.info("publication_skipped reason=%s", reason)
+        inc_counter("publication_total", {"result": "skipped"})
+        log_event(
+            logger,
+            logging.INFO,
+            "skipped",
+            "publication_skipped reason=%s",
+            reason,
+            status="skipped",
+            stage="publication_skipped",
+            reason=reason,
+        )
         return PublicationResult(
             status=PublicationStatus.SKIPPED,
             reason=reason,
@@ -559,7 +707,17 @@ class Publisher:
         )
 
     def _superseded(self, reason: str) -> PublicationResult:
-        logger.info("publication_superseded reason=%s", reason)
+        inc_counter("publication_total", {"result": "superseded"})
+        log_event(
+            logger,
+            logging.INFO,
+            "superseded",
+            "publication_superseded reason=%s",
+            reason,
+            status="superseded",
+            stage="publication_superseded",
+            reason=reason,
+        )
         return PublicationResult(
             status=PublicationStatus.SUPERSEDED,
             reason=reason,
@@ -595,8 +753,42 @@ def _merge_reason(
     return min(candidates, key=INCOMPLETE_REASON_PRIORITY.index)
 
 
+def _incomplete(reason: IncompleteReason | None) -> str | None:
+    return reason.value if reason is not None else None
+
+
+def _record_redactions(count: int) -> None:
+    for _ in range(max(count, 0)):
+        inc_counter("redactions_total", {"kind": "pii"})
+
+
+def _log_publication(
+    logger: logging.Logger,
+    level: int,
+    event: str | None,
+    message: str,
+    *args: object,
+    request: PublicationRequest,
+    **fields: object,
+) -> None:
+    """Log a publication event with the spec §12.1 identity fields filled in."""
+    payload: dict[str, object] = {
+        "run_id": request.run_id,
+        "repo": request.repo_full_name.strip().lower(),
+        "pr_number": request.pr_number,
+        "head_sha": request.head_sha.strip().lower(),
+    }
+    payload.update(fields)
+    log_event(logger, level, event, message, *args, **payload)
+
+
 def _is_sha(value: str) -> bool:
     return len(value) == 40 and all(character in "0123456789abcdef" for character in value)
+
+
+def _run_id(request: PublicationRequest) -> str:
+    """Correlation id for security events; ``-`` keeps plain-text logs stable."""
+    return str(request.run_id) if request.run_id is not None else "-"
 
 
 __all__ = [

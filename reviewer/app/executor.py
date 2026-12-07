@@ -37,6 +37,8 @@ from typing import Any, Final, Protocol
 
 from app.config import Settings
 from app.diff_paths import changed_paths_from_diff
+from app.metrics import inc_counter, observe_histogram
+from app.observability import APP_VERSION, SPEC_VERSION, log_event
 from app.output_safety import OutputSafety
 from app.publisher import (
     PublicationRequest,
@@ -52,7 +54,7 @@ from app.review_validation import (
     validate_review_response,
 )
 from app.runner import RunnerRequest, RunnerResult
-from app.worker import ExecutionResult, ExecutionStatus, RunContext
+from app.worker import ExecutionResult, ExecutionStatus, RunContext, RunStage
 
 logger = logging.getLogger(__name__)
 
@@ -92,6 +94,9 @@ class _RunnerTotals:
     opencode_ms: int = 0
     session_id: str | None = None
     exit_code: int | None = None
+    # Docker-reported resource totals summed over the primary/repair B runs.
+    cpu_ms: int | None = None
+    peak_memory_mb: int | None = None
 
     def add(self, result: RunnerResult) -> None:
         if result.tokens_input is not None:
@@ -103,6 +108,11 @@ class _RunnerTotals:
             self.session_id = result.session_id
         if result.exit_code is not None:
             self.exit_code = result.exit_code
+        if result.cpu_ms is not None:
+            self.cpu_ms = (self.cpu_ms or 0) + max(result.cpu_ms, 0)
+        if result.peak_memory_mb is not None:
+            # Peak across runs: the larger of the two, never a sum.
+            self.peak_memory_mb = max(self.peak_memory_mb or 0, result.peak_memory_mb)
 
 
 class ReviewExecutor:
@@ -134,13 +144,31 @@ class ReviewExecutor:
             seconds=self._settings.run_timeout_seconds
         )
         started_at = context.started_at or self._now()
-        logger.info(
+        log_event(
+            logger,
+            logging.INFO,
+            "run_started",
             "executor_started run=%s repo=%s pr=%s dry_run=%s repair_attempts=%s",
             context.run_id,
             context.repo_full_name,
             context.pr_number,
             context.dry_run,
             context.repair_attempts,
+            run_id=context.run_id,
+            job_id=context.job_id,
+            repo=context.repo_full_name,
+            pr_number=context.pr_number,
+            head_sha=context.head_sha,
+            trigger="dry_run" if context.dry_run else context.trigger,
+            queue_wait_ms=context.queue_wait_ms,
+            checkout_ms=context.checkout_ms,
+            stage="run_started",
+            status="running",
+            attempt=context.transient_attempts,
+            app_version=APP_VERSION,
+            spec_version=SPEC_VERSION,
+            opencode_version=self._settings.opencode_version,
+            model=self._settings.opencode_model,
         )
 
         totals = _RunnerTotals()
@@ -180,6 +208,7 @@ class ReviewExecutor:
                 repair_attempted=False,
             )
 
+        await self._report_stage(context, RunStage.VALIDATING)
         validation_started = time.monotonic()
         validation = validate_review_response(
             runner_result.final_text,
@@ -202,12 +231,25 @@ class ReviewExecutor:
                     validation_ms=validation_ms,
                     repair_attempted=False,
                 )
-            logger.info(
+            log_event(
+                logger,
+                logging.INFO,
+                "run_started",
                 "executor_repair_started run=%s code=%s attempt=%s",
                 context.run_id,
                 validation.error_code.value if validation.error_code is not None else "unknown",
                 repair.attempt,
+                run_id=context.run_id,
+                stage="repairing",
+                status="repairing",
+                attempt=repair.attempt,
+                error_code=validation.error_code.value
+                if validation.error_code is not None
+                else "unknown",
             )
+            await self._report_stage(context, RunStage.REPAIRING)
+            # spec §2.2: ``repairing -> running`` once the repair call starts.
+            await self._report_stage(context, RunStage.RUNNING)
             repair_result = await self._run_b(context, prompt=repair.prompt)
             totals.add(repair_result)
             repair_attempted = True
@@ -222,6 +264,7 @@ class ReviewExecutor:
                     extra_validation_ms=validation_ms,
                 )
             repair_validation_started = time.monotonic()
+            await self._report_stage(context, RunStage.VALIDATING)
             validation = validate_review_response(
                 repair_result.final_text,
                 context=review_context,
@@ -251,6 +294,27 @@ class ReviewExecutor:
                 repair_attempted=repair_attempted,
             )
         review = normalized.review
+        inc_counter("repair_total", {"result": "succeeded" if repair_attempted else "none"})
+        log_event(
+            logger,
+            logging.INFO,
+            "json_validated",
+            "executor_json_validated run=%s kept=%s dropped=%s repair=%s incomplete=%s",
+            context.run_id,
+            normalized.kept_findings,
+            max(normalized.received_findings - normalized.kept_findings, 0),
+            repair_attempted,
+            _incomplete_value(review) or "none",
+            run_id=context.run_id,
+            stage="json_validated",
+            status="validated",
+            attempt=1 + (1 if repair_attempted else 0),
+            validation_ms=validation_ms,
+            dropped_findings=max(normalized.received_findings - normalized.kept_findings, 0),
+            review_complete=review.review_complete,
+            incomplete_reason=_incomplete_value(review),
+            suspected_injection=review.suspected_injection,
+        )
 
         if context.dry_run:
             artifact = self._write_artifact(
@@ -261,11 +325,31 @@ class ReviewExecutor:
                 totals=totals,
                 repair_attempted=repair_attempted,
             )
-            logger.info(
+
+            log_event(
+                logger,
+                logging.INFO,
+                "skipped",
                 "executor_dry_run_completed run=%s artifact=%s findings=%s",
                 context.run_id,
                 artifact,
                 normalized.kept_findings,
+                run_id=context.run_id,
+                repo=context.repo_full_name,
+                pr_number=context.pr_number,
+                head_sha=context.head_sha,
+                trigger="dry_run",
+                status="skipped",
+                stage="dry_run_completed",
+                review_complete=review.review_complete,
+                incomplete_reason=_incomplete_value(review),
+                dropped_findings=max(normalized.received_findings - normalized.kept_findings, 0),
+                tokens_input=totals.tokens_input,
+                tokens_output=totals.tokens_output,
+                opencode_ms=totals.opencode_ms,
+                validation_ms=validation_ms,
+                cpu_ms=totals.cpu_ms,
+                peak_memory_mb=totals.peak_memory_mb,
             )
             return ExecutionResult(
                 status=ExecutionStatus.SKIPPED,
@@ -285,6 +369,8 @@ class ReviewExecutor:
                 validation_ms=validation_ms,
                 wall_time_ms=_elapsed_ms(started),
                 repair_attempted=repair_attempted,
+                cpu_ms=totals.cpu_ms,
+                peak_memory_mb=totals.peak_memory_mb,
                 artifact_path=str(artifact),
             )
 
@@ -318,8 +404,10 @@ class ReviewExecutor:
             diff=diff,
             started_at=started_at,
             review_id=context.review_id,
+            run_id=context.run_id,
         )
-        publication, publication_ms = await self._publish_with_retry(
+        await self._report_stage(context, RunStage.PUBLISHING)
+        publication, publication_ms, publication_attempts = await self._publish_with_retry(
             context,
             request,
             deadline=deadline,
@@ -336,6 +424,7 @@ class ReviewExecutor:
                 review_complete=review.review_complete,
                 incomplete_reason=_incomplete_value(review),
                 suspected_injection=review.suspected_injection,
+                publication_attempts=publication_attempts,
             )
         return self._from_publication(
             context,
@@ -346,6 +435,7 @@ class ReviewExecutor:
             validation_ms=validation_ms,
             publication_ms=publication_ms,
             repair_attempted=repair_attempted,
+            publication_attempts=publication_attempts,
         )
 
     async def _run_b(self, context: RunContext, *, prompt: str | None) -> RunnerResult:
@@ -358,6 +448,12 @@ class ReviewExecutor:
             prompt=prompt,
         )
         return await self._runner.run(request)
+
+    async def _report_stage(self, context: RunContext, stage: RunStage) -> None:
+        """Report an intermediate stage; dry-run never persists stages (D-136)."""
+        if context.dry_run or context.stage_reporter is None:
+            return
+        await context.stage_reporter(stage)
 
     def _read_diff(self, context: RunContext) -> bytes | None:
         diff_path = context.paths.input_dir / "diff.patch"
@@ -401,6 +497,8 @@ class ReviewExecutor:
             validation_ms=extra_validation_ms or None,
             wall_time_ms=_elapsed_ms(started),
             repair_attempted=repair_attempted,
+            cpu_ms=totals.cpu_ms,
+            peak_memory_mb=totals.peak_memory_mb,
         )
 
     def _validation_failed(
@@ -420,7 +518,18 @@ class ReviewExecutor:
         description = "; ".join(
             issue.describe() for issue in validation.issues[:_MAX_ISSUE_DESCRIPTIONS]
         )
-        logger.info("executor_validation_failed run_status=failed code=%s", code)
+        if repair_attempted:
+            inc_counter("repair_total", {"result": "failed"})
+        log_event(
+            logger,
+            logging.INFO,
+            "failed",
+            "executor_validation_failed run_status=failed code=%s",
+            code,
+            status="failed",
+            stage="validation_failed",
+            error_code=code,
+        )
         return ExecutionResult(
             status=ExecutionStatus.FAILED,
             reason=code,
@@ -434,6 +543,8 @@ class ReviewExecutor:
             validation_ms=validation_ms,
             wall_time_ms=_elapsed_ms(started),
             repair_attempted=repair_attempted,
+            cpu_ms=totals.cpu_ms,
+            peak_memory_mb=totals.peak_memory_mb,
         )
 
     async def _publish_with_retry(
@@ -442,21 +553,41 @@ class ReviewExecutor:
         request: PublicationRequest,
         *,
         deadline: datetime,
-    ) -> tuple[PublicationResult | None, int]:
-        """Publish with inline check-then-create retries (B is never re-run)."""
+    ) -> tuple[PublicationResult | None, int, int]:
+        """Publish with inline check-then-create retries (B is never re-run).
+
+        Returns ``(publication, publication_ms, publication_attempts)`` where
+        ``publication_attempts`` is the number of actual ``publisher.publish``
+        calls performed (spec §12.1, D-134).
+        """
         publisher = self._publisher
         if publisher is None:  # pragma: no cover - guarded by execute()
             raise RuntimeError("publisher is not configured")
         started = time.monotonic()
+        log_event(
+            logger,
+            logging.INFO,
+            "publication_started",
+            "executor_publication_started run=%s",
+            context.run_id,
+            run_id=context.run_id,
+            repo=context.repo_full_name,
+            pr_number=context.pr_number,
+            head_sha=context.head_sha,
+            stage="publishing",
+            status="publishing",
+        )
         remaining_retries = max(
             self._settings.max_transient_retries - context.transient_attempts,
             0,
         )
         attempts = remaining_retries + 1
         publication: PublicationResult | None = None
+        publication_attempts = 0
         for attempt in range(attempts):
             if self._now() >= deadline:
-                return None, _elapsed_ms(started)
+                return None, _elapsed_ms(started), publication_attempts
+            publication_attempts += 1
             publication = await publisher.publish(request)
             if publication.status != PublicationStatus.RETRY:
                 break
@@ -471,7 +602,7 @@ class ReviewExecutor:
                     publication.reason,
                     delay,
                 )
-                return None, _elapsed_ms(started)
+                return None, _elapsed_ms(started), publication_attempts
             logger.info(
                 "executor_publication_retry run=%s reason=%s attempt=%s delay=%s",
                 context.run_id,
@@ -480,7 +611,27 @@ class ReviewExecutor:
                 delay,
             )
             await self._sleep(delay)
-        return publication, _elapsed_ms(started)
+        publication_ms = _elapsed_ms(started)
+        observe_histogram("publication_duration_seconds", publication_ms / 1000.0)
+        # ``publication_total`` and publication retries are counted by the
+        # Publisher (one per actual publish() call); the executor logs the
+        # aggregate attempt count but must not double-count.
+        status_text = publication.status.value if publication is not None else "none"
+        log_event(
+            logger,
+            logging.INFO,
+            None,
+            "executor_publication_finished run=%s publication_attempts=%s status=%s",
+            context.run_id,
+            publication_attempts,
+            status_text,
+            run_id=context.run_id,
+            stage="publication_finished",
+            status=status_text,
+            publication_ms=publication_ms,
+            publication_attempts=publication_attempts,
+        )
+        return publication, publication_ms, publication_attempts
 
     def _retry_delay(self, publication: PublicationResult, attempt: int) -> float:
         if publication.retry_after_seconds is not None:
@@ -501,6 +652,7 @@ class ReviewExecutor:
         validation_ms: int,
         publication_ms: int,
         repair_attempted: bool,
+        publication_attempts: int,
     ) -> ExecutionResult:
         common: dict[str, Any] = {
             "opencode_session_id": totals.session_id,
@@ -512,7 +664,10 @@ class ReviewExecutor:
             "publication_ms": publication_ms,
             "wall_time_ms": _elapsed_ms(started),
             "repair_attempted": repair_attempted,
+            "cpu_ms": totals.cpu_ms,
+            "peak_memory_mb": totals.peak_memory_mb,
             "suspected_injection": review.suspected_injection,
+            "publication_attempts": publication_attempts,
         }
         lower_complete = publication.review_complete
         lower_incomplete = (
@@ -528,12 +683,35 @@ class ReviewExecutor:
                     error_message="publisher reported success without a review id",
                     **common,
                 )
-            logger.info(
+            log_event(
+                logger,
+                logging.INFO,
+                "published",
                 "executor_published run=%s review_id=%s existing=%s incomplete=%s",
                 context.run_id,
                 publication.review_id,
                 publication.existing_review,
                 lower_incomplete or "none",
+                run_id=context.run_id,
+                repo=context.repo_full_name,
+                pr_number=context.pr_number,
+                head_sha=context.head_sha,
+                status="published",
+                stage="published",
+                review_id=publication.review_id,
+                review_url=publication.review_url,
+                review_complete=lower_complete,
+                incomplete_reason=lower_incomplete,
+                publication_attempts=publication_attempts,
+                redacted_count=publication.redacted_count,
+                tokens_input=totals.tokens_input,
+                tokens_output=totals.tokens_output,
+                opencode_ms=totals.opencode_ms,
+                validation_ms=validation_ms,
+                publication_ms=publication_ms,
+                wall_time_ms=_elapsed_ms(started),
+                cpu_ms=totals.cpu_ms,
+                peak_memory_mb=totals.peak_memory_mb,
             )
             return ExecutionResult(
                 status=ExecutionStatus.PUBLISHED,
@@ -570,11 +748,24 @@ class ReviewExecutor:
             reason = publication.reason or "publication_retry_exhausted"
         else:
             reason = publication.reason or "publication_failed"
-        logger.info(
+        log_event(
+            logger,
+            logging.INFO,
+            "failed",
             "executor_publication_failed run=%s status=%s reason=%s",
             context.run_id,
             publication.status.value,
             reason,
+            run_id=context.run_id,
+            repo=context.repo_full_name,
+            pr_number=context.pr_number,
+            head_sha=context.head_sha,
+            status="failed",
+            stage="publication_failed",
+            error_code=reason,
+            publication_attempts=publication_attempts,
+            publication_ms=publication_ms,
+            wall_time_ms=_elapsed_ms(started),
         )
         return ExecutionResult(
             status=ExecutionStatus.FAILED,
@@ -599,8 +790,18 @@ class ReviewExecutor:
         review_complete: bool | None = None,
         incomplete_reason: str | None = None,
         suspected_injection: bool | None = None,
+        publication_attempts: int = 0,
     ) -> ExecutionResult:
-        logger.info("executor_failed reason=%s", reason)
+        log_event(
+            logger,
+            logging.INFO,
+            "failed",
+            "executor_failed reason=%s",
+            reason,
+            status="failed",
+            stage="executor_failed",
+            error_code=reason,
+        )
         return ExecutionResult(
             status=ExecutionStatus.FAILED,
             reason=reason,
@@ -618,6 +819,9 @@ class ReviewExecutor:
             publication_ms=publication_ms,
             wall_time_ms=_elapsed_ms(started),
             repair_attempted=repair_attempted,
+            cpu_ms=totals.cpu_ms,
+            peak_memory_mb=totals.peak_memory_mb,
+            publication_attempts=publication_attempts,
         )
 
     def _write_artifact(
@@ -633,7 +837,8 @@ class ReviewExecutor:
         """Write the dry-run evidence with the T-8 output safety applied."""
         review_payload = review.model_dump(mode="json")
         safety = self._safety
-        summary_scan = safety.scan(review.summary)
+        suspected_injection = review.suspected_injection
+        summary_scan = safety.scan(review.summary, suspected_injection=suspected_injection)
         blocked = summary_scan.blocked
         reasons: list[str] = [reason.value for reason in summary_scan.reasons]
         redacted_count = summary_scan.redacted_count
@@ -641,8 +846,8 @@ class ReviewExecutor:
 
         findings_payload: list[dict[str, object]] = []
         for finding in review.findings:
-            title_scan = safety.scan(finding.title)
-            message_scan = safety.scan(finding.message)
+            title_scan = safety.scan(finding.title, suspected_injection=suspected_injection)
+            message_scan = safety.scan(finding.message, suspected_injection=suspected_injection)
             redacted_count += title_scan.redacted_count + message_scan.redacted_count
             blocked = blocked or title_scan.blocked or message_scan.blocked
             reasons.extend(reason.value for reason in title_scan.reasons)
@@ -703,10 +908,41 @@ class ReviewExecutor:
             handle.write(data)
         os.replace(temporary, path)
         for reason in sorted(set(reasons)):
-            logger.warning(
+            inc_counter("blocked_total", {"reason": reason})
+            log_event(
+                logger,
+                logging.WARNING,
+                "failed",
                 "executor_dry_run_output_block run=%s reason=%s",
                 context.run_id,
                 reason,
+                run_id=context.run_id,
+                repo=context.repo_full_name.strip().lower(),
+                pr_number=context.pr_number,
+                head_sha=context.head_sha,
+                trigger="dry_run",
+                status="blocked",
+                reason=reason,
+            )
+        if suspected_injection:
+            log_event(
+                logger,
+                logging.WARNING,
+                None,
+                "executor_dry_run_injection_suspected run=%s repo=%s pr=%s "
+                "suspected_injection=true block_reasons=%s redacted_count=%s",
+                context.run_id,
+                context.repo_full_name.strip().lower(),
+                context.pr_number,
+                ",".join(sorted(set(reasons))) or "none",
+                redacted_count,
+                run_id=context.run_id,
+                repo=context.repo_full_name.strip().lower(),
+                pr_number=context.pr_number,
+                head_sha=context.head_sha,
+                trigger="dry_run",
+                suspected_injection=True,
+                redacted_count=redacted_count,
             )
         return path
 

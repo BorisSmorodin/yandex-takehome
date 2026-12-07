@@ -33,8 +33,8 @@ approvals:
     status: approved
     date: "2026-12-02"
     note: Декомпозиция утверждена; W1 T-1…T-10 + T-11 polling; T-10 ждёт реальный PR.
-current_plan: docs/06-implementation/plans/w1-vertical-slice.md
-plan_status: done
+current_plan: docs/06-implementation/plans/w2-hardening.md
+plan_status: in_progress
 artifacts:
   brief: docs/00-process/brief.md
   process: docs/00-process/process.md
@@ -287,5 +287,29 @@ open_questions:
     question: W1 exit — закрыть PR #1 (B-8) и ротировать GITHUB_PAT; перевести T-10 в verified.
     status: closed
     phase: implement
-    answer: Контрольный прогон 2026-12-06 успешен (run 0df9dbdf → review 6211442827, 6 inline). Пользователь решил оставить ротацию GITHUB_PAT техническим долгом до конца разработки (D-126); PR #1 остаётся для дальнейших прогонов. W1 закрывается по функциональным критериям, ротация — в долг.
-next: W2_plan
+    answer: W1 закрыт 2026-12-06. Контрольный прогон успешен (run 0df9dbdf → review 6211442827). Код закоммичен и запушен (59e69da); PR #1 закрыт, ветка live-review-probe удалена; live-стек остановлен. Ротация GITHUB_PAT — технический долг B-9 (D-126).
+  - id: Q-52
+    question: W2 — актуализировать состояние через исследование, при необходимости дополнительное планирование, затем реализация.
+    status: in_progress
+    phase: implement
+    answer: Research завершён (фактическое состояние T-12…T-18 по коду). Решения D-129…D-133 приняты. Создаётся план w2-hardening.
+  - id: Q-53
+    question: Реализовать T-15 (retries/fail closed/DLQ/recovery) в W2.
+    status: closed
+    phase: implement
+    answer: T-15 APPROVE (D-138). Container GC F-1 закрыт и подтверждён независимым live-probe; 956 тестов с PostgreSQL. Переход к T-14.
+  - id: Q-54
+    question: Реализовать T-14 (full output policy) в W2.
+    status: closed
+    phase: implement
+    answer: T-14 verified (D-148) после 6 итераций. Политика D-144/D-145: структурные блоки + узкий набор; FN задокументированы; 1083 теста.
+  - id: Q-55
+    question: Реализовать T-13 (caps, severity, язык, empty/partial) в W2.
+    status: closed
+    phase: implement
+    answer: T-13 APPROVE (D-149). Детерминированная детекция языка в C, caps из настроек с clamp, fixture-чек-лист. 1127 тестов.
+  - id: Q-56
+    question: Реализовать T-16 (observability) в W2.
+    status: in_progress
+    phase: implement
+next: T-16_implement

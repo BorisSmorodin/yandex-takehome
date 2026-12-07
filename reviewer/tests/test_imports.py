@@ -16,6 +16,7 @@ def test_package_imports() -> None:
         health,
         inputs,
         jsonl,
+        language,
         main,
         migrations,
         models,
@@ -47,6 +48,7 @@ def test_package_imports() -> None:
     assert health.readiness_checks is not None
     assert inputs.build_task_payload is not None
     assert jsonl.parse_jsonl is not None
+    assert language.detect_review_language is not None
     assert main.create_app is not None
     assert migrations.head_revision is not None
     assert models.Base is not None
@@ -62,4 +64,6 @@ def test_package_imports() -> None:
     assert webhook.handle_webhook is not None
     assert webhook_payload.WebhookPayload is not None
     assert worker.Worker is not None
+    assert worker.RunStage is not None
+    assert docker_client.RunContainerRef is not None
     assert worker_entry.main is worker.main

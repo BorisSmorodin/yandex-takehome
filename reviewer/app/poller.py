@@ -35,6 +35,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
+from http.server import ThreadingHTTPServer
 from typing import Final, Protocol
 
 from sqlalchemy import func, select
@@ -57,8 +58,10 @@ from app.github import (
     PullRequestListProvider,
     PullRequestSummary,
 )
+from app.metrics import inc_counter
 from app.migrations import current_revision, head_revision
 from app.models import EventAction, Job, JobStatus, PollCursor, Purpose, Trigger
+from app.observability import configure_logging, log_event
 from app.queue import EnqueueOutcome, EnqueueResult, QueueService
 from app.webhook_payload import IgnoreReason
 
@@ -376,8 +379,16 @@ class PollingService:
         if not self._settings.processing_enabled:
             # Do not advance cursors: after the kill switch is lifted the next
             # cycle must still reconcile everything that changed meanwhile.
-            logger.info("polling_skipped reason=processing_disabled")
-            return [
+            log_event(
+                logger,
+                logging.INFO,
+                "skipped",
+                "polling_skipped reason=processing_disabled",
+                trigger="polling",
+                status="skipped",
+                reason="processing_disabled",
+            )
+            disabled = [
                 RepoPollResult(
                     repo_full_name=repo,
                     outcome=PollOutcome.DISABLED,
@@ -385,6 +396,9 @@ class PollingService:
                 )
                 for repo in repos
             ]
+            for result in disabled:
+                inc_counter("poll_total", {"result": result.outcome.value})
+            return disabled
 
         results: list[RepoPollResult] = []
         for repo in repos:
@@ -397,21 +411,27 @@ class PollingService:
                     type(exc).__name__,
                 )
             try:
-                results.append(await self._poll_repo(repo))
+                result = await self._poll_repo(repo)
+                inc_counter("poll_total", {"result": result.outcome.value})
+                results.append(result)
             except _DB_ERRORS as exc:
                 logger.warning(
                     "polling_db_error repo=%s error_type=%s",
                     repo,
                     type(exc).__name__,
                 )
-                results.append(await self._fail(repo, "queue_unavailable"))
+                failed = await self._fail(repo, "queue_unavailable")
+                inc_counter("poll_total", {"result": failed.outcome.value})
+                results.append(failed)
             except Exception as exc:  # one repo must not kill the whole cycle
                 logger.error(
                     "polling_repo_crashed repo=%s error_type=%s",
                     repo,
                     type(exc).__name__,
                 )
-                results.append(await self._fail(repo, "poll_failed"))
+                failed = await self._fail(repo, "poll_failed")
+                inc_counter("poll_total", {"result": failed.outcome.value})
+                results.append(failed)
         return results
 
     async def _superseded_candidates(self, repo_full_name: str) -> dict[int, set[str]]:
@@ -665,12 +685,21 @@ class PollingService:
                 if enqueued.outcome == EnqueueOutcome.QUEUED:
                     queued += 1
                     cap_consumed += 1
-                    logger.info(
+                    log_event(
+                        logger,
+                        logging.INFO,
+                        "job_queued",
                         "polling_job_enqueued repo=%s pr=%s head_sha=%s job=%s trigger=polling",
                         repo_full_name,
                         pull_request.number,
                         pull_request.head_sha,
                         enqueued.job_id,
+                        repo=repo_full_name,
+                        pr_number=pull_request.number,
+                        head_sha=pull_request.head_sha,
+                        job_id=enqueued.job_id,
+                        trigger="polling",
+                        status="queued",
                     )
                 elif enqueued.outcome == EnqueueOutcome.REOPENED:
                     queued += 1
@@ -685,6 +714,7 @@ class PollingService:
                     )
                 elif enqueued.outcome == EnqueueOutcome.DEDUPLICATED:
                     deduplicated += 1
+                    inc_counter("duplicates_total", {"kind": "job"})
                     logger.debug(
                         "polling_job_deduplicated repo=%s pr=%s head_sha=%s job=%s",
                         repo_full_name,
@@ -864,16 +894,14 @@ async def verify_schema(engine: AsyncEngine) -> None:
 
 
 async def _run_poller() -> None:
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s %(levelname)s %(name)s %(message)s",
-    )
     settings = load_settings()
+    configure_logging("poller", settings.log_format)
     engine = create_engine(settings)
     github = GitHubClient(settings)
+    session_factory = create_session_factory(engine)
+    metrics_server = _start_metrics_listener(settings, session_factory)
     try:
         await verify_schema(engine)
-        session_factory = create_session_factory(engine)
         poller = PollingService(session_factory, settings, github)
         loop = asyncio.get_running_loop()
         for signal_number in (signal.SIGTERM, signal.SIGINT):
@@ -891,8 +919,35 @@ async def _run_poller() -> None:
         )
         await poller.run_forever()
     finally:
+        if metrics_server is not None:
+            metrics_server.shutdown()
         await github.aclose()
         await engine.dispose()
+
+
+def _start_metrics_listener(
+    settings: Settings,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> ThreadingHTTPServer | None:
+    """Expose this process's metrics; failure only disables the scrape (T-16)."""
+    from app import metrics_server as server_module
+
+    if settings.metrics_port == 0:
+        return None
+    loop = asyncio.get_running_loop()
+    provider = server_module.loop_gauge_provider(loop, session_factory, settings.run_root)
+    try:
+        return server_module.start_metrics_server(settings.metrics_port, provider)
+    except OSError as exc:
+        log_event(
+            logger,
+            logging.WARNING,
+            None,
+            "metrics_listener_unavailable port=%s error_type=%s",
+            settings.metrics_port,
+            type(exc).__name__,
+        )
+        return None
 
 
 def main() -> None:

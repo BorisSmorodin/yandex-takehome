@@ -1015,3 +1015,47 @@ def test_cancellation_removes_the_container(tmp_path: Path) -> None:
     asyncio.run(scenario())
 
     assert fake.container.removed is True
+
+
+def test_runner_copies_container_usage_into_the_result(tmp_path: Path) -> None:
+    from app.docker_client import ContainerUsage
+
+    settings = _settings(tmp_path, _make_config(tmp_path))
+    container = FakeContainer(
+        stdout=SUCCESS_STDOUT,
+        exit_code=0,
+        usage=ContainerUsage(cpu_ms=4200, peak_memory_mb=300),
+    )
+    fake = FakeDockerClient(container=container)
+
+    result = _run(settings, fake, _request(tmp_path))
+
+    assert result.ok is True
+    assert result.cpu_ms == 4200
+    assert result.peak_memory_mb == 300
+    assert container.usage_calls == 1
+
+
+def test_runner_leaves_usage_none_when_daemon_reports_nothing(tmp_path: Path) -> None:
+    settings = _settings(tmp_path, _make_config(tmp_path))
+    container = FakeContainer(stdout=SUCCESS_STDOUT, exit_code=0, usage=None)
+
+    result = _run(settings, FakeDockerClient(container=container), _request(tmp_path))
+
+    # No invented values: spec §12.1 fields stay unset when unavailable.
+    assert result.cpu_ms is None
+    assert result.peak_memory_mb is None
+
+
+def test_runner_survives_usage_error(tmp_path: Path) -> None:
+    settings = _settings(tmp_path, _make_config(tmp_path))
+    container = FakeContainer(
+        stdout=SUCCESS_STDOUT,
+        exit_code=0,
+        usage_error=RuntimeError("stats exploded"),
+    )
+
+    result = _run(settings, FakeDockerClient(container=container), _request(tmp_path))
+
+    assert result.ok is True
+    assert result.cpu_ms is None

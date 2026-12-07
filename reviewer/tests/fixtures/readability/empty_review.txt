@@ -1,0 +1,17 @@
+Dry-run fixture response. Empty findings (summary-only review).
+
+BEGIN_REVIEW_JSON
+{
+  "schema_version": "1.0",
+  "purpose": "review",
+  "repo": "dry-run/local",
+  "pr_number": 1,
+  "head_sha": "__HEAD_SHA__",
+  "event": "COMMENT",
+  "summary": "Изменение небольшое: обновлено значение в src/app.py и добавлен новый модуль. Проверил граничные случаи и обработку ошибок — замечаний нет.",
+  "review_complete": true,
+  "incomplete_reason": null,
+  "suspected_injection": false,
+  "findings": []
+}
+END_REVIEW_JSON

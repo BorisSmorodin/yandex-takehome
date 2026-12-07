@@ -37,6 +37,7 @@ EXPECTED_DEFAULTS: dict[str, object] = {
     "run_root_host_path": None,
     "lease_seconds": 900,
     "heartbeat_seconds": 30,
+    "sweeper_interval_seconds": 300,
     "max_findings": 40,
     "max_inline_findings": 25,
     "max_summary_chars": 8000,
@@ -64,6 +65,8 @@ EXPECTED_DEFAULTS: dict[str, object] = {
     "db_retention_days": 30,
     "delivery_retention_days": 7,
     "debug_artifact_retention_hours": 24,
+    "log_format": "json",
+    "metrics_port": 9100,
 }
 
 
@@ -258,6 +261,7 @@ def test_documented_ranges_accept_boundaries(var_name: str, value: str, expected
         ({"POLL_JITTER_SECONDS": "11"}, "less than or equal to 10"),
         ({"B_TIMEOUT_SECONDS": "3600"}, "lower than RUN_TIMEOUT_SECONDS"),
         ({"HEARTBEAT_SECONDS": "900"}, "lower than LEASE_SECONDS"),
+        ({"SWEEPER_INTERVAL_SECONDS": "29"}, "greater than or equal to 30"),
         ({"MAX_INLINE_FINDINGS": "41"}, "must not exceed MAX_FINDINGS"),
         ({"OPENCODE_VERSION": "latest"}, "pinned semantic version"),
         ({"OPENCODE_IMAGE": "   "}, "must not be empty"),

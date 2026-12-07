@@ -11,6 +11,7 @@ from uuid import UUID, uuid4
 import pytest
 from app.checkout import CheckoutManager
 from app.config import Settings, load_settings
+from app.docker_client import RunContainerRef
 from app.models import JobStatus, RunStatus
 from app.sweeper import Sweeper
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -375,3 +376,171 @@ def test_sweeper_removes_only_stale_inactive_run_dirs(
     assert (run_root / str(active_run_id)).is_dir()
     assert not (run_root / str(stale_run_id)).exists()
     assert foreign.is_dir()
+
+
+class FakeContainerGc:
+    """Records stale-container GC calls (D-132)."""
+
+    def __init__(self, containers: list[RunContainerRef]) -> None:
+        self._containers = containers
+        self.removed: list[str] = []
+        self.list_calls = 0
+
+    def list_run_containers(self) -> list[RunContainerRef]:
+        self.list_calls += 1
+        return list(self._containers)
+
+    def remove_container(self, container_id: str) -> bool:
+        self.removed.append(container_id)
+        return True
+
+
+def test_sweeper_removes_only_stale_inactive_containers(
+    postgres_database: DatabaseFactory,
+    tmp_path: Path,
+) -> None:
+    database_url = postgres_database()
+    settings = _settings(database_url, tmp_path)
+    bare = create_bare_repo(tmp_path)
+    checkout = CheckoutManager(settings, remote_url_factory=lambda repo: bare.uri)
+    active_run_id = uuid4()
+    _insert_job(
+        database_url,
+        status=JobStatus.CLAIMED.value,
+        run_status=RunStatus.RUNNING.value,
+        lease_expires_at=datetime.now(UTC) + timedelta(minutes=5),
+        run_id=active_run_id,
+    )
+    stale_run_id = uuid4()
+    old = datetime.now(UTC) - timedelta(days=2)
+    fresh = datetime.now(UTC) - timedelta(minutes=5)
+    gc = FakeContainerGc(
+        [
+            RunContainerRef(
+                container_id="active",
+                run_id=active_run_id,
+                created_at=old,
+                running=True,
+            ),
+            RunContainerRef(
+                container_id="stale",
+                run_id=stale_run_id,
+                created_at=old,
+                running=False,
+            ),
+            RunContainerRef(
+                container_id="fresh",
+                run_id=uuid4(),
+                created_at=fresh,
+                running=False,
+            ),
+            RunContainerRef(
+                container_id="unlabeled",
+                run_id=None,
+                created_at=old,
+                running=False,
+            ),
+        ]
+    )
+
+    async def scenario(factory: async_sessionmaker[AsyncSession]) -> Any:
+        return await Sweeper(factory, settings, checkout, containers=gc).run_once()
+
+    report = _run_scenario(settings, scenario)
+
+    assert report.removed_containers == 1
+    assert gc.removed == ["stale"]
+    assert gc.list_calls == 1
+
+
+def test_sweeper_container_gc_disabled_without_docker_client(
+    postgres_database: DatabaseFactory,
+    tmp_path: Path,
+) -> None:
+    database_url = postgres_database()
+    settings = _settings(database_url, tmp_path)
+    bare = create_bare_repo(tmp_path)
+    checkout = CheckoutManager(settings, remote_url_factory=lambda repo: bare.uri)
+
+    async def scenario(factory: async_sessionmaker[AsyncSession]) -> Any:
+        return await Sweeper(factory, settings, checkout).run_once()
+
+    report = _run_scenario(settings, scenario)
+
+    assert report.removed_containers == 0
+
+
+def test_sweeper_container_gc_failures_do_not_break_the_pass(
+    postgres_database: DatabaseFactory,
+    tmp_path: Path,
+) -> None:
+    database_url = postgres_database()
+    settings = _settings(database_url, tmp_path)
+    bare = create_bare_repo(tmp_path)
+    checkout = CheckoutManager(settings, remote_url_factory=lambda repo: bare.uri)
+    old = datetime.now(UTC) - timedelta(days=2)
+
+    class BrokenContainerGc:
+        def __init__(self) -> None:
+            self.remove_calls = 0
+
+        def list_run_containers(self) -> list[RunContainerRef]:
+            return [
+                RunContainerRef(
+                    container_id="stale",
+                    run_id=uuid4(),
+                    created_at=old,
+                    running=False,
+                )
+            ]
+
+        def remove_container(self, container_id: str) -> bool:
+            self.remove_calls += 1
+            raise RuntimeError("docker gone")
+
+    gc = BrokenContainerGc()
+
+    async def scenario(factory: async_sessionmaker[AsyncSession]) -> Any:
+        return await Sweeper(factory, settings, checkout, containers=gc).run_once()
+
+    report = _run_scenario(settings, scenario)
+
+    assert report.removed_containers == 0
+    assert gc.remove_calls == 1
+
+
+def test_sweeper_container_list_failure_keeps_other_recovery(
+    postgres_database: DatabaseFactory,
+    tmp_path: Path,
+) -> None:
+    database_url = postgres_database()
+    settings = _settings(database_url, tmp_path)
+    bare = create_bare_repo(tmp_path)
+    checkout = CheckoutManager(settings, remote_url_factory=lambda repo: bare.uri)
+    now = datetime.now(UTC)
+    _insert_job(
+        database_url,
+        status=JobStatus.CLAIMED.value,
+        run_status=RunStatus.PREPARING.value,
+        lease_expires_at=now - timedelta(seconds=5),
+    )
+
+    class ListBrokenGc:
+        def list_run_containers(self) -> list[RunContainerRef]:
+            raise RuntimeError("daemon unavailable")
+
+        def remove_container(self, container_id: str) -> bool:  # pragma: no cover
+            raise AssertionError("must not be called when listing fails")
+
+    async def scenario(factory: async_sessionmaker[AsyncSession]) -> Any:
+        return await Sweeper(
+            factory,
+            settings,
+            checkout,
+            containers=ListBrokenGc(),
+        ).run_once()
+
+    report = _run_scenario(settings, scenario)
+
+    assert report.requeued_jobs == 1
+    assert report.removed_containers == 0

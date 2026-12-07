@@ -35,6 +35,7 @@ from app.worker import (
     ExecutionStatus,
     RunContext,
     RunExecutor,
+    RunStage,
     Worker,
     WorkerOutcome,
     verify_schema,
@@ -400,7 +401,7 @@ def _runs(database_url: str, job_id: UUID) -> list[dict[str, Any]]:
                review_url, published_at, review_complete, incomplete_reason,
                suspected_injection, tokens_input, tokens_output, opencode_ms,
                validation_ms, publication_ms, wall_time_ms,
-               opencode_session_id, finished_at
+               opencode_session_id, cpu_ms, peak_memory_mb, finished_at
         FROM runs WHERE job_id = :id ORDER BY created_at
         """,
         {"id": job_id},
@@ -486,6 +487,8 @@ def test_processes_job_with_real_checkout_and_inputs(
     assert executor.task["run_id"] == str(run["id"])
     assert executor.task["head_sha"] == bare.head_sha
     assert executor.task["repo"] == REPO_FULL_NAME
+    # C resolves ``auto`` from pr.json title/body before B runs (D-130).
+    assert executor.task["review_language"] == "en"
     assert executor.repo_head == bare.head_sha
     assert executor.repo_status == ""
     assert executor.input_mode is not None
@@ -1687,6 +1690,8 @@ def test_execution_result_persists_review_and_timing_fields(
             validation_ms=34,
             publication_ms=56,
             wall_time_ms=1300,
+            cpu_ms=4200,
+            peak_memory_mb=300,
             repair_attempted=True,
         )
     )
@@ -1720,6 +1725,8 @@ def test_execution_result_persists_review_and_timing_fields(
     assert run["validation_ms"] == 34
     assert run["publication_ms"] == 56
     assert run["wall_time_ms"] == 1300
+    assert run["cpu_ms"] == 4200
+    assert run["peak_memory_mb"] == 300
     assert run["opencode_session_id"] == "session-persist"
 
 
@@ -2060,3 +2067,547 @@ def test_non_published_result_with_review_id_logs_unexpected_review_id(
     assert "worker_unexpected_review_id" in caplog.text
     run = _runs(database_url, job_id)[0]
     assert run["review_id"] is None
+
+
+def _run_status_by_id(database_url: str, run_id: UUID) -> str:
+    rows = fetch_all(database_url, "SELECT status FROM runs WHERE id = :id", {"id": run_id})
+    assert len(rows) == 1
+    return str(rows[0]["status"])
+
+
+class StageRecorderExecutor:
+    """Fake executor that reports spec §2.2 stages and records run status."""
+
+    def __init__(self, database_url: str, stages: Sequence[RunStage]) -> None:
+        self._database_url = database_url
+        self._stages = stages
+        self.observed: list[tuple[str, str]] = []
+
+    async def execute(self, context: RunContext) -> ExecutionResult:
+        assert context.stage_reporter is not None
+        self.observed.append(
+            (
+                "start",
+                await asyncio.to_thread(_run_status_by_id, self._database_url, context.run_id),
+            )
+        )
+        for stage in self._stages:
+            await context.stage_reporter(stage)
+            self.observed.append(
+                (
+                    stage.value,
+                    await asyncio.to_thread(_run_status_by_id, self._database_url, context.run_id),
+                )
+            )
+        return ExecutionResult(
+            status=ExecutionStatus.PUBLISHED,
+            reason="published",
+            review_id=919,
+            review_complete=True,
+        )
+
+
+def test_worker_reports_validating_and_publishing_stages(
+    postgres_database: DatabaseFactory,
+    tmp_path: Path,
+) -> None:
+    database_url = postgres_database()
+    settings = _settings(database_url, tmp_path)
+    checkout = FakeCheckout(tmp_path)
+    job_id = _insert_job(database_url)
+    executor = StageRecorderExecutor(
+        database_url,
+        [RunStage.VALIDATING, RunStage.PUBLISHING],
+    )
+
+    async def scenario(factory: async_sessionmaker[AsyncSession]) -> Any:
+        worker = Worker(
+            factory,
+            settings,
+            github=FakeGitHub(pr=_pr()),
+            checkout=checkout,
+            executor=executor,
+        )
+        result = await worker.process_next()
+        return result, await asyncio.to_thread(_runs, database_url, job_id)
+
+    result, runs = _run_scenario(settings, scenario)
+
+    assert result.outcome is WorkerOutcome.COMPLETED
+    assert executor.observed == [
+        ("start", RunStatus.RUNNING.value),
+        (RunStage.VALIDATING.value, RunStatus.VALIDATING.value),
+        (RunStage.PUBLISHING.value, RunStatus.PUBLISHING.value),
+    ]
+    assert runs[0]["status"] == RunStatus.PUBLISHED.value
+
+
+def test_worker_reports_repairing_stage(
+    postgres_database: DatabaseFactory,
+    tmp_path: Path,
+) -> None:
+    database_url = postgres_database()
+    settings = _settings(database_url, tmp_path)
+    checkout = FakeCheckout(tmp_path)
+    _insert_job(database_url)
+    executor = StageRecorderExecutor(
+        database_url,
+        [
+            RunStage.VALIDATING,
+            RunStage.REPAIRING,
+            RunStage.RUNNING,
+            RunStage.VALIDATING,
+            RunStage.PUBLISHING,
+        ],
+    )
+
+    async def scenario(factory: async_sessionmaker[AsyncSession]) -> Any:
+        worker = Worker(
+            factory,
+            settings,
+            github=FakeGitHub(pr=_pr()),
+            checkout=checkout,
+            executor=executor,
+        )
+        return await worker.process_next()
+
+    result = _run_scenario(settings, scenario)
+
+    assert result.outcome is WorkerOutcome.COMPLETED
+    assert [stage for stage, _ in executor.observed] == [
+        "start",
+        RunStage.VALIDATING.value,
+        RunStage.REPAIRING.value,
+        RunStage.RUNNING.value,
+        RunStage.VALIDATING.value,
+        RunStage.PUBLISHING.value,
+    ]
+    assert executor.observed[2][1] == RunStatus.REPAIRING.value
+    # spec §2.2: repairing -> running once the repair B call starts (F-3).
+    assert executor.observed[3][1] == RunStatus.RUNNING.value
+
+
+class OwnershipLossExecutor:
+    """Simulates a worker that lost the job while the executor was running."""
+
+    def __init__(self, database_url: str, job_id: UUID) -> None:
+        self._database_url = database_url
+        self._job_id = job_id
+        self.error: Exception | None = None
+
+    async def execute(self, context: RunContext) -> ExecutionResult:
+        assert context.stage_reporter is not None
+        await asyncio.to_thread(
+            execute,
+            self._database_url,
+            "UPDATE jobs SET locked_by = 'worker-new' WHERE id = :id",
+            {"id": self._job_id},
+        )
+        try:
+            await context.stage_reporter(RunStage.VALIDATING)
+        except Exception as exc:  # pragma: no cover - the regression under test
+            self.error = exc
+            raise
+        return ExecutionResult(
+            status=ExecutionStatus.PUBLISHED,
+            reason="published",
+            review_id=920,
+        )
+
+
+def test_stage_reporter_ignores_lost_ownership(
+    postgres_database: DatabaseFactory,
+    tmp_path: Path,
+) -> None:
+    database_url = postgres_database()
+    settings = _settings(database_url, tmp_path)
+    checkout = FakeCheckout(tmp_path)
+    job_id = _insert_job(database_url)
+    executor = OwnershipLossExecutor(database_url, job_id)
+
+    async def scenario(factory: async_sessionmaker[AsyncSession]) -> Any:
+        worker = Worker(
+            factory,
+            settings,
+            github=FakeGitHub(pr=_pr()),
+            checkout=checkout,
+            executor=executor,
+            worker_id="worker-old",
+        )
+        result = await worker.process_next()
+        return result, await asyncio.to_thread(_runs, database_url, job_id)
+
+    result, runs = _run_scenario(settings, scenario)
+
+    assert executor.error is None
+    # The stale worker wrote nothing for a job it no longer owns; the final
+    # result is likewise discarded (run_not_owned / job_not_owned).
+    assert result.outcome is WorkerOutcome.REQUEUED
+    assert runs[0]["status"] == RunStatus.RUNNING.value
+
+
+def test_dry_run_does_not_report_stages(
+    postgres_database: DatabaseFactory,
+    tmp_path: Path,
+) -> None:
+    database_url = postgres_database()
+    settings = _settings(database_url, tmp_path, DRY_RUN="true")
+    checkout = FakeCheckout(tmp_path)
+    _insert_job(database_url)
+
+    class NoStageExecutor:
+        def __init__(self) -> None:
+            self.context: RunContext | None = None
+
+        async def execute(self, context: RunContext) -> ExecutionResult:
+            self.context = context
+            return ExecutionResult(
+                status=ExecutionStatus.SKIPPED,
+                reason="dry_run",
+                dead_letter=False,
+            )
+
+    executor = NoStageExecutor()
+
+    async def scenario(factory: async_sessionmaker[AsyncSession]) -> Any:
+        worker = Worker(
+            factory,
+            settings,
+            github=FakeGitHub(pr=_pr()),
+            checkout=checkout,
+            executor=executor,
+        )
+        return await worker.process_next()
+
+    result = _run_scenario(settings, scenario)
+
+    assert result.outcome is WorkerOutcome.SKIPPED
+    assert executor.context is not None
+    assert executor.context.stage_reporter is None
+
+
+class CountingSweeper:
+    def __init__(self, *, stop_after: int | None = None) -> None:
+        self.calls = 0
+        self._stop_after = stop_after
+        self.on_call: Callable[[], None] | None = None
+
+    async def run_once(self) -> object:
+        self.calls += 1
+        if self.on_call is not None:
+            self.on_call()
+        return None
+
+
+def test_worker_runs_periodic_sweeper_and_cancels_on_stop(
+    postgres_database: DatabaseFactory,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    database_url = postgres_database()
+    settings = _settings(database_url, tmp_path)
+    checkout = FakeCheckout(tmp_path)
+    monkeypatch.setattr("app.worker.WORKER_IDLE_SLEEP_SECONDS", 0.01)
+    sweeper = CountingSweeper()
+    calls_at_stop: list[int] = []
+
+    async def instant_sleep(_delay: float) -> None:
+        await asyncio.sleep(0)
+
+    async def scenario(factory: async_sessionmaker[AsyncSession]) -> Any:
+        worker = Worker(
+            factory,
+            settings,
+            github=FakeGitHub(pr=_pr()),
+            checkout=checkout,
+            sweeper=sweeper,
+            executor=SuccessExecutor(),
+            sweep_sleep=instant_sleep,
+        )
+
+        def request_stop() -> None:
+            if sweeper.calls >= 3 and not calls_at_stop:
+                calls_at_stop.append(sweeper.calls)
+                worker.request_stop()
+
+        sweeper.on_call = request_stop
+        await asyncio.wait_for(worker.run_forever(), timeout=10)
+        return worker
+
+    _run_scenario(settings, scenario)
+
+    # One startup pass plus at least two periodic passes before cancellation.
+    assert calls_at_stop == [3]
+    assert sweeper.calls == 3
+
+
+def test_periodic_sweeper_errors_do_not_stop_the_worker(
+    postgres_database: DatabaseFactory,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    database_url = postgres_database()
+    settings = _settings(database_url, tmp_path)
+    checkout = FakeCheckout(tmp_path)
+    monkeypatch.setattr("app.worker.WORKER_IDLE_SLEEP_SECONDS", 0.01)
+
+    class FailingSweeper:
+        def __init__(self) -> None:
+            self.calls = 0
+            self.worker: Worker | None = None
+
+        async def run_once(self) -> object:
+            self.calls += 1
+            if self.calls == 1:
+                return None
+            if self.calls >= 3 and self.worker is not None:
+                self.worker.request_stop()
+            raise RuntimeError("sweeper boom")
+
+    sweeper = FailingSweeper()
+
+    async def instant_sleep(_delay: float) -> None:
+        await asyncio.sleep(0)
+
+    async def scenario(factory: async_sessionmaker[AsyncSession]) -> Any:
+        worker = Worker(
+            factory,
+            settings,
+            github=FakeGitHub(pr=_pr()),
+            checkout=checkout,
+            sweeper=sweeper,
+            executor=SuccessExecutor(),
+            sweep_sleep=instant_sleep,
+        )
+        sweeper.worker = worker
+        await asyncio.wait_for(worker.run_forever(), timeout=10)
+        return worker
+
+    _run_scenario(settings, scenario)
+
+    assert sweeper.calls >= 3
+
+
+def test_startup_sweeper_records_failure_without_crashing(
+    postgres_database: DatabaseFactory,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    database_url = postgres_database()
+    settings = _settings(database_url, tmp_path)
+    checkout = FakeCheckout(tmp_path)
+
+    class BrokenSweeper:
+        async def run_once(self) -> object:
+            raise RuntimeError("startup boom")
+
+    async def scenario(factory: async_sessionmaker[AsyncSession]) -> Any:
+        worker = Worker(
+            factory,
+            settings,
+            github=FakeGitHub(pr=_pr()),
+            checkout=checkout,
+            sweeper=BrokenSweeper(),
+            executor=SuccessExecutor(),
+        )
+        worker.request_stop()
+        await asyncio.wait_for(worker.run_forever(), timeout=10)
+
+    with caplog.at_level(logging.ERROR, logger="app.worker"):
+        _run_scenario(settings, scenario)
+
+    assert "sweeper_startup_failed" in caplog.text
+
+
+def test_recovery_after_restart_does_not_run_b_again(
+    postgres_database: DatabaseFactory,
+    tmp_path: Path,
+) -> None:
+    """A started run recovered by the sweeper must not get a second B run."""
+    database_url = postgres_database()
+    settings = _settings(database_url, tmp_path)
+    now = datetime.now(UTC)
+    job_id = _insert_job(
+        database_url,
+        status=JobStatus.CLAIMED.value,
+        locked_by="dead-worker",
+        lease_expires_at=now - timedelta(seconds=5),
+    )
+    run_id = _insert_run(database_url, job_id, status=RunStatus.RUNNING.value)
+    _insert_lock(database_url, run_id, lease_expires_at=now - timedelta(seconds=5))
+    checkout = FakeCheckout(tmp_path)
+    executor = SuccessExecutor()
+
+    async def scenario(factory: async_sessionmaker[AsyncSession]) -> Any:
+        sweep = await Sweeper(factory, settings, checkout).run_once()
+        worker = Worker(
+            factory,
+            settings,
+            github=FakeGitHub(pr=_pr()),
+            checkout=checkout,
+            executor=executor,
+            worker_id="worker-restarted",
+        )
+        result = await worker.process_next()
+        return sweep, result
+
+    sweep, result = _run_scenario(settings, scenario)
+
+    assert sweep.failed_jobs == 1
+    assert result.outcome is WorkerOutcome.IDLE
+    assert executor.contexts == []
+    job = _job(database_url, job_id)
+    assert job["status"] == JobStatus.FAILED.value
+    assert job["dead_letter"] is True
+    runs = _runs(database_url, job_id)
+    assert len(runs) == 1
+    assert runs[0]["id"] == run_id
+    assert runs[0]["status"] == RunStatus.FAILED.value
+    assert _locks(database_url) == []
+
+
+class _ValidatingThenWaitExecutor:
+    def __init__(self) -> None:
+        self.reported = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def execute(self, context: RunContext) -> ExecutionResult:
+        assert context.stage_reporter is not None
+        await context.stage_reporter(RunStage.VALIDATING)
+        self.reported.set()
+        await self.release.wait()
+        return ExecutionResult(status=ExecutionStatus.PUBLISHED, review_id=921)
+
+
+def test_sweeper_fails_run_that_reached_validating_stage(
+    postgres_database: DatabaseFactory,
+    tmp_path: Path,
+) -> None:
+    """STARTED_RUN_STATUSES fires for a status the executor really set (D-136)."""
+    database_url = postgres_database()
+    settings = _settings(database_url, tmp_path)
+    checkout = FakeCheckout(tmp_path)
+    job_id = _insert_job(database_url)
+    executor = _ValidatingThenWaitExecutor()
+
+    async def scenario(factory: async_sessionmaker[AsyncSession]) -> Any:
+        worker = Worker(
+            factory,
+            settings,
+            github=FakeGitHub(pr=_pr()),
+            checkout=checkout,
+            executor=executor,
+            worker_id="worker-validating",
+        )
+        task = asyncio.create_task(worker.process_next())
+        await asyncio.wait_for(executor.reported.wait(), timeout=5)
+        status_during = await asyncio.to_thread(_runs, database_url, job_id)
+        # Simulate a crash: the lease expires and another actor currently holds
+        # the job; the sweeper must fail the started run, never requeue it.
+        await asyncio.to_thread(
+            execute,
+            database_url,
+            "UPDATE jobs SET locked_by='dead-worker', lease_expires_at=:lease WHERE id=:id",
+            {"lease": datetime.now(UTC) - timedelta(seconds=5), "id": job_id},
+        )
+        sweep = await Sweeper(factory, settings, checkout).run_once()
+        executor.release.set()
+        result = await asyncio.wait_for(task, timeout=5)
+        return status_during, sweep, result
+
+    status_during, sweep, result = _run_scenario(settings, scenario)
+
+    assert status_during[0]["status"] == RunStatus.VALIDATING.value
+    assert sweep.failed_jobs == 1
+    assert sweep.requeued_jobs == 0
+    job = _job(database_url, job_id)
+    assert job["status"] == JobStatus.FAILED.value
+    assert job["dead_letter"] is True
+    runs = _runs(database_url, job_id)
+    assert len(runs) == 1
+    assert runs[0]["status"] == RunStatus.FAILED.value
+    assert runs[0]["error_code"] == "worker_lease_expired"
+    # The stale worker lost ownership and wrote nothing; the terminal job makes
+    # the lost-outcome mapping return FAILED (the sweeper's verdict).
+    assert result.outcome is WorkerOutcome.FAILED
+    assert result.reason == "job_not_owned"
+    assert checkout.cleaned == []
+
+
+def test_build_worker_wires_lazy_container_gc() -> None:
+    from app.worker import _build_worker, _LazySweeperContainerGc
+
+    settings = _settings(
+        "postgresql+asyncpg://reviewer:test-only@127.0.0.1:1/reviewer",
+        Path("/tmp"),  # noqa: S108 - dummy build only, no files touched
+    )
+
+    runtime = _build_worker(settings)
+
+    assert isinstance(runtime.sweeper_containers, _LazySweeperContainerGc)
+    from app.sweeper import Sweeper
+
+    sweeper = runtime.worker._sweeper
+    assert isinstance(sweeper, Sweeper)
+    assert sweeper._containers is runtime.sweeper_containers
+
+    async def close() -> None:
+        await runtime.runner.aclose()
+        await asyncio.to_thread(runtime.sweeper_containers.close)
+        await runtime.publisher_github.aclose()
+        await runtime.github.aclose()
+        await runtime.engine.dispose()
+
+    asyncio.run(close())
+
+
+def test_lazy_container_gc_degrades_when_docker_is_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from app.docker_client import DockerClientError
+    from app.worker import _LazySweeperContainerGc
+
+    def broken() -> None:
+        raise DockerClientError("DockerException: socket missing")
+
+    monkeypatch.setattr("app.worker.DockerSdkClient", broken)
+    gc = _LazySweeperContainerGc()
+
+    with caplog.at_level(logging.WARNING, logger="app.worker"):
+        assert gc.list_run_containers() == ()
+        assert gc.remove_container("anything") is False
+        gc.close()
+
+    assert caplog.text.count("worker_container_gc_disabled") == 1
+
+
+def test_stage_reporter_does_not_reopen_terminal_run(
+    postgres_database: DatabaseFactory,
+    tmp_path: Path,
+) -> None:
+    database_url = postgres_database()
+    settings = _settings(database_url, tmp_path)
+    now = datetime.now(UTC)
+    job_id = _insert_job(
+        database_url,
+        status=JobStatus.CLAIMED.value,
+        locked_by="worker-terminal",
+        lease_expires_at=now + timedelta(minutes=5),
+    )
+    run_id = _insert_run(database_url, job_id, status=RunStatus.FAILED.value)
+
+    async def scenario(factory: async_sessionmaker[AsyncSession]) -> Any:
+        worker = Worker(
+            factory,
+            settings,
+            github=FakeGitHub(pr=_pr()),
+            checkout=FakeCheckout(tmp_path),
+            worker_id="worker-terminal",
+        )
+        await worker._report_stage(job_id, run_id, RunStage.PUBLISHING)
+        return await asyncio.to_thread(_runs, database_url, job_id)
+
+    runs = _run_scenario(settings, scenario)
+
+    assert runs[0]["status"] == RunStatus.FAILED.value

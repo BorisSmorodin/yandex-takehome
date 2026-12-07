@@ -21,16 +21,18 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import logging
 import os
 import random
 import signal
 import socket
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
+from http.server import ThreadingHTTPServer
 from typing import Final, Protocol
 from uuid import UUID, uuid4
 
@@ -51,6 +53,7 @@ from app.checkout import (
 )
 from app.config import Settings, load_settings
 from app.db import create_engine, create_session_factory
+from app.docker_client import DockerClientError, DockerSdkClient, RunContainerRef
 from app.github import (
     GitHubAuthError,
     GitHubClient,
@@ -62,8 +65,10 @@ from app.github import (
     PullRequestProvider,
 )
 from app.inputs import build_comments_payload, build_pr_payload, build_task_payload
+from app.metrics import inc_counter, observe_histogram
 from app.migrations import current_revision, head_revision
 from app.models import Job, JobStatus, PrLock, Run, RunStatus
+from app.observability import configure_logging, log_event
 from app.publisher import Publisher
 from app.runner import OpenCodeRunner
 from app.sweeper import Sweeper
@@ -83,6 +88,17 @@ TERMINAL_JOB_STATUSES: Final[frozenset[str]] = frozenset(
         JobStatus.FAILED.value,
         JobStatus.SKIPPED.value,
         JobStatus.SUPERSEDED.value,
+    }
+)
+
+# Statuses the executor may report back to (spec §2.2, D-136). A terminal run
+# is never downgraded to an intermediate stage.
+_STAGEABLE_RUN_STATUSES: Final[frozenset[str]] = frozenset(
+    {
+        RunStatus.RUNNING.value,
+        RunStatus.VALIDATING.value,
+        RunStatus.REPAIRING.value,
+        RunStatus.PUBLISHING.value,
     }
 )
 
@@ -120,6 +136,15 @@ class ExecutionStatus(StrEnum):
     RETRY = "retry"
 
 
+class RunStage(StrEnum):
+    """Intermediate run stages reported by the executor (spec §2.2, D-136)."""
+
+    RUNNING = "running"
+    VALIDATING = "validating"
+    REPAIRING = "repairing"
+    PUBLISHING = "publishing"
+
+
 @dataclass(frozen=True)
 class ExecutionResult:
     """Outcome of the B/validation/publication stage (T-6…T-9)."""
@@ -142,9 +167,14 @@ class ExecutionResult:
     validation_ms: int | None = None
     publication_ms: int | None = None
     wall_time_ms: int | None = None
+    # Docker-reported resource totals (spec §12.1); ``None`` when unavailable.
+    cpu_ms: int | None = None
+    peak_memory_mb: int | None = None
     repair_attempted: bool = False
     retry_after_seconds: float | None = None
     artifact_path: str | None = None
+    # Number of actual publisher calls for this run (spec §12.1, D-134).
+    publication_attempts: int = 0
 
 
 @dataclass(frozen=True)
@@ -159,7 +189,6 @@ class RunContext:
     base_ref: str | None
     base_sha: str | None
     paths: RunPaths
-    review_language: str
     dry_run: bool
     # Absolute UTC deadline: claim + RUN_TIMEOUT_SECONDS (T-9).
     deadline: datetime | None = None
@@ -171,12 +200,26 @@ class RunContext:
     transient_attempts: int = 0
     # Persisted review id from an earlier attempt, if any.
     review_id: int | None = None
+    # Optional stage callback used by the worker to persist spec §2.2 statuses.
+    stage_reporter: Callable[[RunStage], Awaitable[None]] | None = None
+    # Job trigger (webhook/polling/dry_run) for the spec §12.1 log field.
+    trigger: str = "webhook"
+    # Time from "job available" to "claimed", and preparation (checkout+input)
+    # duration. Both are log-only fields (D-134): no new DB columns.
+    queue_wait_ms: int | None = None
+    checkout_ms: int | None = None
 
 
 class RunExecutor(Protocol):
     """Handoff point implemented by T-6/T-8."""
 
     async def execute(self, context: RunContext) -> ExecutionResult: ...
+
+
+class SweeperRunner(Protocol):
+    """Periodic and startup sweeper contract used by the worker (D-132)."""
+
+    async def run_once(self) -> object: ...
 
 
 @dataclass(frozen=True)
@@ -188,6 +231,11 @@ class _ClaimedJob:
     transient_attempts: int
     repair_attempts: int
     claimed_at: datetime
+    # Queue timestamp used for ``queue_wait_ms`` (spec §12.1): the moment the
+    # job became available (created_at plus any debounce).
+    available_at: datetime | None = None
+    trigger: str = "webhook"
+    queue_wait_ms: int | None = None
 
 
 @dataclass(frozen=True)
@@ -209,11 +257,12 @@ class Worker:
         *,
         github: PullRequestProvider,
         checkout: CheckoutService,
-        sweeper: Sweeper | None = None,
+        sweeper: SweeperRunner | None = None,
         executor: RunExecutor | None = None,
         worker_id: str | None = None,
         clock: Callable[[], datetime] | None = None,
         free_space_provider: Callable[[], int | None] | None = None,
+        sweep_sleep: Callable[[float], Awaitable[None]] | None = None,
     ) -> None:
         self._session_factory = session_factory
         self._settings = settings
@@ -225,6 +274,11 @@ class Worker:
         self._clock = clock if clock is not None else (lambda: datetime.now(UTC))
         self._free_space_provider = (
             free_space_provider if free_space_provider is not None else checkout.free_bytes
+        )
+        # Injectable only so the periodic sweeper loop is testable without
+        # waiting for the real interval (D-132).
+        self._sweep_sleep: Callable[[float], Awaitable[None]] = (
+            sweep_sleep if sweep_sleep is not None else asyncio.sleep
         )
         self._stop_requested = False
 
@@ -247,16 +301,45 @@ class Worker:
         self._stop_requested = True
 
     async def run_forever(self) -> None:
-        """Run startup recovery and then claim jobs until stopped."""
+        """Run startup recovery, a periodic sweeper and the claim loop."""
         if self._sweeper is not None:
             try:
                 await self._sweeper.run_once()
             except Exception as exc:  # startup recovery must not crash the loop
                 logger.error("sweeper_startup_failed error_type=%s", type(exc).__name__)
-        while not self._stop_requested:
-            result = await self.process_next()
-            if result.outcome == WorkerOutcome.IDLE:
-                await asyncio.sleep(WORKER_IDLE_SLEEP_SECONDS)
+        sweep_task: asyncio.Task[None] | None = None
+        if self._sweeper is not None:
+            sweep_task = asyncio.create_task(
+                self._sweeper_loop(),
+                name="reviewer-sweeper",
+            )
+        try:
+            while not self._stop_requested:
+                result = await self.process_next()
+                if result.outcome == WorkerOutcome.IDLE:
+                    await asyncio.sleep(WORKER_IDLE_SLEEP_SECONDS)
+        finally:
+            if sweep_task is not None:
+                sweep_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await sweep_task
+
+    async def _sweeper_loop(self) -> None:
+        """Periodic recovery/GC; never blocks the claim loop (D-132)."""
+        sweeper = self._sweeper
+        if sweeper is None:
+            return
+        interval = float(self._settings.sweeper_interval_seconds)
+        while True:
+            await self._sweep_sleep(interval)
+            if self._stop_requested:
+                return
+            try:
+                await sweeper.run_once()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning("worker_sweeper_failed error_type=%s", type(exc).__name__)
 
     async def process_next(self) -> WorkerResult:
         """Claim and process at most one job."""
@@ -304,8 +387,21 @@ class Worker:
                 transient_attempts=job.transient_attempts,
                 repair_attempts=job.repair_attempts,
                 claimed_at=now,
+                available_at=job.available_at,
+                trigger=job.trigger,
+                queue_wait_ms=(
+                    max(int((now - job.available_at).total_seconds() * 1000), 0)
+                    if job.available_at is not None
+                    else None
+                ),
             )
-        logger.info(
+        queue_wait_ms = claimed.queue_wait_ms
+        if queue_wait_ms is not None:
+            observe_histogram("queue_wait_seconds", queue_wait_ms / 1000.0)
+        log_event(
+            logger,
+            logging.INFO,
+            None,
             "worker_claimed job=%s repo=%s pr=%s head_sha=%s attempt=%s worker=%s",
             claimed.id,
             claimed.repo_full_name,
@@ -313,6 +409,15 @@ class Worker:
             claimed.head_sha,
             claimed.transient_attempts,
             self._worker_id,
+            job_id=claimed.id,
+            repo=claimed.repo_full_name,
+            pr_number=claimed.pr_number,
+            head_sha=claimed.head_sha,
+            attempt=claimed.transient_attempts + 1,
+            worker=self._worker_id,
+            queue_wait_ms=queue_wait_ms,
+            status="claimed",
+            trigger=claimed.trigger,
         )
         return claimed
 
@@ -484,17 +589,20 @@ class Worker:
         )
         diff = await self._github.get_pull_request_diff(job.repo_full_name, job.pr_number)
         comments = await self._github.list_review_comments(job.repo_full_name, job.pr_number)
+        pr_payload = build_pr_payload(pr)
+        task_payload = build_task_payload(
+            self._settings,
+            run_id=run_id,
+            repo_full_name=job.repo_full_name,
+            pr_number=job.pr_number,
+            head_sha=job.head_sha,
+            dry_run=self._settings.dry_run,
+            pr_payload=pr_payload,
+        )
         await self._checkout.write_inputs(
             run_id,
-            task=build_task_payload(
-                self._settings,
-                run_id=run_id,
-                repo_full_name=job.repo_full_name,
-                pr_number=job.pr_number,
-                head_sha=job.head_sha,
-                dry_run=self._settings.dry_run,
-            ),
-            pr=build_pr_payload(pr),
+            task=task_payload,
+            pr=pr_payload,
             diff=diff,
             comments=build_comments_payload(comments),
         )
@@ -505,13 +613,24 @@ class Worker:
             raise CheckoutDirtyError("checkout changed during input preparation")
         if not await self._record_checkout_duration(job.id, run_id, checkout_ms):
             return await self._finish(job, run_id, JobStatus.SUPERSEDED, "job_not_owned")
-        logger.info(
+        log_event(
+            logger,
+            logging.INFO,
+            None,
             "worker_prepared job=%s run=%s repo=%s pr=%s checkout_ms=%s",
             job.id,
             run_id,
             job.repo_full_name,
             job.pr_number,
             checkout_ms,
+            job_id=job.id,
+            run_id=run_id,
+            repo=job.repo_full_name,
+            pr_number=job.pr_number,
+            head_sha=job.head_sha,
+            stage="prepared",
+            status="preparing",
+            checkout_ms=checkout_ms,
         )
 
         context = RunContext(
@@ -523,13 +642,18 @@ class Worker:
             base_ref=pr.base_ref,
             base_sha=pr.base_sha,
             paths=paths,
-            review_language=self._settings.review_language,
             dry_run=self._settings.dry_run,
             deadline=job.claimed_at + timedelta(seconds=self._settings.run_timeout_seconds),
             started_at=None,
             repair_attempts=job.repair_attempts,
             transient_attempts=job.transient_attempts,
             review_id=review_id,
+            trigger=job.trigger,
+            queue_wait_ms=job.queue_wait_ms,
+            checkout_ms=checkout_ms,
+            stage_reporter=None
+            if self._settings.dry_run
+            else functools.partial(self._report_stage, job.id, run_id),
         )
 
         if not await self._job_is_owned(job.id):
@@ -720,6 +844,66 @@ class Worker:
             run.updated_at = now
             return started_at
 
+    async def _report_stage(self, job_id: UUID, run_id: UUID, stage: RunStage) -> None:
+        """Persist an intermediate run status (spec §2.2, D-136).
+
+        Ownership is checked in the same transaction as the write, with the
+        usual lock order jobs -> runs. Losing ownership (job already
+        superseded/failed by another worker or the sweeper) is not an error:
+        nothing is written and the executor keeps working with its own state.
+        """
+        try:
+            now = self.now()
+            async with self._session_factory() as session, session.begin():
+                if await self._owned_job_for_update(session, job_id) is None:
+                    logger.info(
+                        "worker_stage_skipped run=%s stage=%s reason=job_not_owned",
+                        run_id,
+                        stage.value,
+                    )
+                    return
+                run = await self._run_for_job_for_update(session, job_id, run_id)
+                if run is None:
+                    logger.info(
+                        "worker_stage_skipped run=%s stage=%s reason=run_not_owned",
+                        run_id,
+                        stage.value,
+                    )
+                    return
+                if run.status not in _STAGEABLE_RUN_STATUSES:
+                    # A terminal run is never reopened into an active stage.
+                    logger.info(
+                        "worker_stage_skipped run=%s stage=%s reason=run_terminal",
+                        run_id,
+                        stage.value,
+                    )
+                    return
+                run.status = stage.value
+                run.updated_at = now
+                log_event(
+                    logger,
+                    logging.INFO,
+                    None,
+                    "worker_stage run=%s stage=%s",
+                    run_id,
+                    stage.value,
+                    run_id=run_id,
+                    job_id=job_id,
+                    stage=stage.value,
+                    status=stage.value,
+                )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            # Stage reporting is observability, not a correctness gate; a
+            # database hiccup must not turn a running executor into a failure.
+            logger.warning(
+                "worker_stage_failed run=%s stage=%s error_type=%s",
+                run_id,
+                stage.value,
+                type(exc).__name__,
+            )
+
     async def _record_checkout_duration(
         self,
         job_id: UUID,
@@ -787,12 +971,29 @@ class Worker:
 
         if effective_run_id is not None:
             await self._cleanup(effective_run_id)
-        logger.info(
+        inc_counter("jobs_total", {"status": status.value})
+        if effective_run_id is not None:
+            inc_counter("runs_total", {"status": _ACTIVE_RUN_TO_STATUS[status.value]})
+            observe_histogram(
+                "run_duration_seconds",
+                max((now - job.claimed_at).total_seconds(), 0.0),
+            )
+        _log_terminal(
+            logger,
+            logging.INFO,
+            _ACTIVE_RUN_TO_STATUS[status.value],
             "worker_finished job=%s run=%s status=%s reason=%s",
             job.id,
             effective_run_id,
             status.value,
             reason,
+            job_id=job.id,
+            run_id=effective_run_id,
+            repo=job.repo_full_name,
+            pr_number=job.pr_number,
+            head_sha=job.head_sha,
+            reason=reason,
+            error_code=None if status == JobStatus.DONE else reason,
         )
         return WorkerResult(
             outcome=self._outcome_for(status),
@@ -879,13 +1080,26 @@ class Worker:
         # Do not cleanup after the commit: the job is queued and another worker
         # may claim it and reuse the same run (runs.job_id is unique). The next
         # prepare() resets the run directory safely; terminal paths own cleanup.
-        logger.info(
+        inc_counter("retries_total", {"reason": code})
+        log_event(
+            logger,
+            logging.INFO,
+            None,
             "worker_requeued job=%s run=%s code=%s delay=%s attempt=%s",
             job.id,
             effective_run_id,
             code,
             delay,
             job.transient_attempts + 1,
+            job_id=job.id,
+            run_id=effective_run_id,
+            repo=job.repo_full_name,
+            pr_number=job.pr_number,
+            head_sha=job.head_sha,
+            status="requeued",
+            reason=code,
+            attempt=job.transient_attempts + 1,
+            error_code=code,
         )
         return WorkerResult(
             outcome=WorkerOutcome.REQUEUED,
@@ -963,6 +1177,8 @@ class Worker:
             run.validation_ms = result.validation_ms
             run.publication_ms = result.publication_ms
             run.wall_time_ms = result.wall_time_ms or executor_ms
+            run.cpu_ms = result.cpu_ms
+            run.peak_memory_mb = result.peak_memory_mb
             run.review_complete = result.review_complete
             run.incomplete_reason = result.incomplete_reason
             run.suspected_injection = result.suspected_injection
@@ -993,14 +1209,44 @@ class Worker:
             await session.execute(delete(PrLock).where(PrLock.run_id == run.id))
 
         await self._cleanup(run_id)
-        logger.info(
-            "worker_run_finished job=%s run=%s status=%s reason=%s repair=%s artifact=%s",
+        run_status = _ACTIVE_RUN_TO_STATUS[job_status.value]
+        inc_counter("jobs_total", {"status": job_status.value})
+        inc_counter("runs_total", {"status": run_status})
+        run_seconds = (result.wall_time_ms or executor_ms) / 1000.0
+        observe_histogram("run_duration_seconds", max(run_seconds, 0.0))
+        _log_terminal(
+            logger,
+            logging.INFO,
+            run_status,
+            "worker_run_finished job=%s run=%s status=%s reason=%s repair=%s "
+            "artifact=%s publication_attempts=%s",
             job.id,
             run_id,
             status.value,
             reason,
             result.repair_attempted,
             result.artifact_path is not None,
+            result.publication_attempts,
+            job_id=job.id,
+            run_id=run_id,
+            repo=job.repo_full_name,
+            pr_number=job.pr_number,
+            head_sha=job.head_sha,
+            reason=reason,
+            error_code=None if job_status == JobStatus.DONE else reason,
+            wall_time_ms=result.wall_time_ms or executor_ms,
+            queue_wait_ms=job.queue_wait_ms,
+            tokens_input=result.tokens_input,
+            tokens_output=result.tokens_output,
+            opencode_ms=result.opencode_ms,
+            validation_ms=result.validation_ms,
+            publication_ms=result.publication_ms,
+            review_id=result.review_id,
+            review_url=result.review_url,
+            review_complete=result.review_complete,
+            incomplete_reason=result.incomplete_reason,
+            suspected_injection=result.suspected_injection,
+            publication_attempts=result.publication_attempts,
         )
         return WorkerResult(
             outcome=self._outcome_for(job_status),
@@ -1047,12 +1293,115 @@ class Worker:
         }[status]
 
 
+def _log_terminal(
+    logger: logging.Logger,
+    level: int,
+    run_status: str,
+    message: str,
+    *args: object,
+    **fields: object,
+) -> None:
+    """Emit one terminal run event with the canonical spec §12.1 event name.
+
+    ``run_status`` is the persisted ``runs.status`` value; the ``status`` field
+    carries the same value so a log-only reconstruction agrees with the DB.
+    """
+    event = {
+        RunStatus.PUBLISHED.value: "published",
+        RunStatus.FAILED.value: "failed",
+        RunStatus.SKIPPED.value: "skipped",
+        RunStatus.SUPERSEDED.value: "superseded",
+    }.get(run_status, "failed")
+    fields["status"] = run_status
+    log_event(logger, level, event, message, *args, **fields)
+
+
+def _start_metrics_listener(
+    settings: Settings,
+    session_factory: async_sessionmaker[AsyncSession],
+    loop: asyncio.AbstractEventLoop,
+) -> ThreadingHTTPServer | None:
+    """Expose this process's metrics; failure only disables the scrape (T-16).
+
+    The listener must never stop the worker: a busy/forbidden port is logged
+    once and the claim loop continues.
+    """
+    from app import metrics_server as server_module
+
+    if settings.metrics_port == 0:
+        return None
+    provider = server_module.loop_gauge_provider(loop, session_factory, settings.run_root)
+    try:
+        server: ThreadingHTTPServer = server_module.start_metrics_server(
+            settings.metrics_port,
+            provider,
+        )
+    except OSError as exc:
+        log_event(
+            logger,
+            logging.WARNING,
+            None,
+            "metrics_listener_unavailable port=%s error_type=%s",
+            settings.metrics_port,
+            type(exc).__name__,
+        )
+        return None
+    return server
+
+
 async def verify_schema(engine: AsyncEngine) -> None:
     """Fail fast when the worker starts against a database that is not migrated."""
     async with engine.connect() as connection:
         current = await connection.run_sync(current_revision)
     if current != head_revision():
         raise RuntimeError("database schema is not at head; run `alembic upgrade head`")
+
+
+class _LazySweeperContainerGc:
+    """Creates the Docker GC client on first use; ``None`` when unavailable (D-132).
+
+    Worker startup therefore does not depend on the Docker socket: a missing
+    daemon only disables container GC and logs once, while claim processing,
+    recovery and run-directory cleanup keep working.
+    """
+
+    def __init__(self) -> None:
+        self._client: DockerSdkClient | None = None
+        self._failed = False
+
+    def _get(self) -> DockerSdkClient | None:
+        if self._client is not None:
+            return self._client
+        if self._failed:
+            return None
+        try:
+            self._client = DockerSdkClient()
+        except DockerClientError as exc:
+            self._failed = True
+            logger.warning(
+                "worker_container_gc_disabled error_type=%s",
+                type(exc).__name__,
+            )
+            return None
+        return self._client
+
+    def list_run_containers(self) -> Sequence[RunContainerRef]:
+        client = self._get()
+        if client is None:
+            return ()
+        return client.list_run_containers()
+
+    def remove_container(self, container_id: str) -> bool:
+        client = self._get()
+        if client is None:
+            return False
+        return client.remove_container(container_id)
+
+    def close(self) -> None:
+        client = self._client
+        self._client = None
+        if client is not None:
+            client.close()
 
 
 @dataclass(frozen=True)
@@ -1063,7 +1412,10 @@ class _WorkerRuntime:
     github: GitHubClient
     publisher_github: GitHubClient
     runner: OpenCodeRunner
+    sweeper_containers: _LazySweeperContainerGc
     engine: AsyncEngine
+    session_factory: async_sessionmaker[AsyncSession]
+    settings: Settings
 
 
 def _build_worker(settings: Settings) -> _WorkerRuntime:
@@ -1084,7 +1436,13 @@ def _build_worker(settings: Settings) -> _WorkerRuntime:
     publisher = Publisher(settings, publisher_github)
     runner = OpenCodeRunner(settings)
     executor = ReviewExecutor(settings, runner, publisher)
-    sweeper = Sweeper(session_factory, settings, checkout)
+    sweeper_containers = _LazySweeperContainerGc()
+    sweeper = Sweeper(
+        session_factory,
+        settings,
+        checkout,
+        containers=sweeper_containers,
+    )
     worker = Worker(
         session_factory,
         settings,
@@ -1098,26 +1456,34 @@ def _build_worker(settings: Settings) -> _WorkerRuntime:
         github=github,
         publisher_github=publisher_github,
         runner=runner,
+        sweeper_containers=sweeper_containers,
         engine=engine,
+        session_factory=session_factory,
+        settings=settings,
     )
 
 
 async def _run_worker() -> None:
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s %(levelname)s %(name)s %(message)s",
-    )
     settings = load_settings()
+    configure_logging("worker", settings.log_format)
     runtime = _build_worker(settings)
     loop = asyncio.get_running_loop()
     for signal_number in (signal.SIGTERM, signal.SIGINT):
         with contextlib.suppress(NotImplementedError):
             loop.add_signal_handler(signal_number, runtime.worker.request_stop)
+    metrics_server = _start_metrics_listener(
+        settings,
+        runtime.session_factory,
+        loop,
+    )
     try:
         await verify_schema(runtime.engine)
         await runtime.worker.run_forever()
     finally:
+        if metrics_server is not None:
+            metrics_server.shutdown()
         await runtime.runner.aclose()
+        await asyncio.to_thread(runtime.sweeper_containers.close)
         await runtime.publisher_github.aclose()
         await runtime.github.aclose()
         await runtime.engine.dispose()

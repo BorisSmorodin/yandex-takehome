@@ -166,7 +166,9 @@ def test_worker_is_wired_with_docker_socket_and_b_only_environment() -> None:
     assert environment["RUN_ROOT_HOST_PATH"] == "${RUN_ROOT_HOST_PATH:-${PWD}/runs}"
     assert environment["REVIEWER_CONFIG_HOST_PATH"] == "${REVIEWER_CONFIG_HOST_PATH:-${PWD}/agent}"
     assert environment["B_CA_CERT_HOST_PATH"] == "${B_CA_CERT_HOST_PATH:-}"
+    assert environment["SWEEPER_INTERVAL_SECONDS"] == "${SWEEPER_INTERVAL_SECONDS:-300}"
     assert "ALFAGEN_API_KEY" not in app["environment"]
+    assert "SWEEPER_INTERVAL_SECONDS" not in app["environment"]
 
     healthcheck = " ".join(worker["healthcheck"]["test"])
     assert "docker.sock" in healthcheck
@@ -366,3 +368,21 @@ def test_image_build_context_excludes_secrets() -> None:
 
     assert env_values["POSTGRES_PASSWORD"] == ""
     assert env_values["POSTGRES_USER"] == "reviewer"
+
+
+def test_observability_settings_are_wired_for_all_processes() -> None:
+    compose = _load_yaml(COMPOSE)
+    for service in ("app", "worker", "poller"):
+        environment = compose["services"][service]["environment"]
+        assert environment["LOG_FORMAT"] == "${LOG_FORMAT:-json}"
+        assert environment["METRICS_PORT"] == "${METRICS_PORT:-9100}"
+
+
+def test_metrics_port_is_internal_and_not_published() -> None:
+    compose = _load_yaml(COMPOSE)
+    for service in ("worker", "poller"):
+        # Spec §12.2: internal network only, no auth. Publishing the scrape port
+        # would expose it publicly, so the services must stay portless.
+        assert "ports" not in compose["services"][service]
+    # The API keeps only its loopback port; /metrics rides the same listener.
+    assert compose["services"]["app"]["ports"] == ["127.0.0.1:${APP_PORT:-8000}:8000"]

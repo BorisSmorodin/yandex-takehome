@@ -125,6 +125,10 @@ B получает только `ALFAGEN_BASE_URL`/`ALFAGEN_API_KEY` (плюс T
   socket в root:root, поэтому используйте fallback `0` (root-group, риск).
   Проверка: `docker exec reviewer-worker-1 python -c "import os;
   print(os.access('/var/run/docker.sock', os.W_OK))"`.
+- `SWEEPER_INTERVAL_SECONDS` — интервал периодического sweeper-а worker-а
+  (D-132); default `300`, минимум `30`. Startup recovery выполняется один раз
+  при старте независимо от него; удаляются stale run-каталоги (24 ч) и stale
+  B-контейнеры label `reviewer-run`, не принадлежащие активным run.
 - Очистка host run-root: worker удаляет per-run подкаталоги после terminal;
   пустой `runs/` остаётся. Удалять содержимое вручную только при остановленном
   worker: `rm -rf "$RUN_ROOT_HOST_PATH"/*`.
@@ -337,7 +341,9 @@ OpenSSL-клиентов заменяет стандартный bundle. Есл�
   malformed lines игнорируются и считаются; содержимое событий и финальный
   текст не логируются, stderr — после redaction.
 - removal выполняется в `finally`; если Docker не может удалить контейнер,
-  ошибка логируется, а stale container добирает sweeper T-15.
+  ошибка логируется, а stale container добирает периодический container
+  sweeper (`T-15`: label `reviewer-run`, только stale контейнеры неактивных
+  run старше 24 ч).
 
 ## Миграции
 
@@ -387,7 +393,9 @@ C app = компрометация host. Риск принят пользова�
 
 T-5 реализовал B-образ и entrypoint с fail-closed проверкой env; T-6 добавил
 runner `app.runner` (создание/старт/ожидание/логи/stop/timeout/remove) и
-JSONL-парсер. Полный container sweeper остаётся за T-15. B подключается только
+JSONL-парсер. T-15 добавил периодический container sweeper: worker получает
+опциональный `DockerSdkClient` и удаляет stale контейнеры label `reviewer-run`,
+не принадлежащие активным run. B подключается только
 к `reviewer-provider`; default control network ему недоступна.
 
 На Linux non-root пользователю нужен GID socket-а: `stat -c '%g'

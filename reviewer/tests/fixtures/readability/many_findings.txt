@@ -1,0 +1,73 @@
+Dry-run fixture response. Five findings on distinct diff lines for cap tests.
+
+BEGIN_REVIEW_JSON
+{
+  "schema_version": "1.0",
+  "purpose": "review",
+  "repo": "dry-run/local",
+  "pr_number": 1,
+  "head_sha": "__HEAD_SHA__",
+  "event": "COMMENT",
+  "summary": "The change is small; the remarks below are ordered by severity, and lower-severity ones may be dropped when a cap is exceeded. The uncovered part is explained here so the reader knows what was not reviewed.",
+  "review_complete": true,
+  "incomplete_reason": null,
+  "suspected_injection": false,
+  "findings": [
+    {
+      "id": "F-1",
+      "severity": "critical",
+      "path": "src/app.py",
+      "line": 2,
+      "side": "RIGHT",
+      "start_line": null,
+      "start_side": null,
+      "title": "Critical finding one",
+      "message": "A critical observation about the changed line."
+    },
+    {
+      "id": "F-2",
+      "severity": "major",
+      "path": "src/app.py",
+      "line": 3,
+      "side": "RIGHT",
+      "start_line": null,
+      "start_side": null,
+      "title": "Major finding two",
+      "message": "A major observation about the added line."
+    },
+    {
+      "id": "F-3",
+      "severity": "minor",
+      "path": "src/new_module.py",
+      "line": 1,
+      "side": "RIGHT",
+      "start_line": null,
+      "start_side": null,
+      "title": "Minor finding three",
+      "message": "A minor observation about the new module."
+    },
+    {
+      "id": "F-4",
+      "severity": "nit",
+      "path": "src/new_module.py",
+      "line": 2,
+      "side": "RIGHT",
+      "start_line": null,
+      "start_side": null,
+      "title": "Nit finding four",
+      "message": "A style observation that does not block the change."
+    },
+    {
+      "id": "F-5",
+      "severity": "nit",
+      "path": "src/app.py",
+      "line": 4,
+      "side": "RIGHT",
+      "start_line": null,
+      "start_side": null,
+      "title": "Nit finding five",
+      "message": "Another style observation on the trailing context line."
+    }
+  ]
+}
+END_REVIEW_JSON

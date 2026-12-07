@@ -47,6 +47,7 @@ from app.config import Settings
 from app.docker_client import (
     ContainerMount,
     ContainerSpec,
+    ContainerUsage,
     DockerClient,
     DockerClientError,
     DockerContainer,
@@ -59,6 +60,8 @@ from app.jsonl import (
     classify_error,
     parse_jsonl,
 )
+from app.metrics import inc_counter, observe_histogram
+from app.observability import log_event
 
 logger = logging.getLogger(__name__)
 
@@ -141,6 +144,9 @@ class RunnerResult:
     background_jobs: int = 0
     duration_ms: int = 0
     container_id: str | None = None
+    # Docker-reported resource totals (spec §12.1); ``None`` when unavailable.
+    cpu_ms: int | None = None
+    peak_memory_mb: int | None = None
 
     @property
     def has_final_text(self) -> bool:
@@ -244,12 +250,21 @@ class OpenCodeRunner:
         if removed:
             logger.info("runner_stale_containers_removed run=%s count=%s", request.run_id, removed)
 
-        logger.info(
+        log_event(
+            logger,
+            logging.INFO,
+            "b_started",
             "runner_started run=%s repo=%s pr=%s image=%s",
             request.run_id,
             request.repo_full_name,
             request.pr_number,
             self._settings.opencode_image,
+            run_id=request.run_id,
+            repo=request.repo_full_name,
+            pr_number=request.pr_number,
+            stage="b_started",
+            opencode_version=self._settings.opencode_version,
+            model=self._settings.opencode_model,
         )
 
         container: DockerContainer | None = None
@@ -343,6 +358,7 @@ class OpenCodeRunner:
                 wait_error = exc
 
             stdout, stderr = await self._capture_logs(request, container)
+            usage = await self._capture_usage(request, container)
             return self._build_result(
                 request,
                 started,
@@ -354,6 +370,7 @@ class OpenCodeRunner:
                 timed_out=timed_out,
                 wait_error=wait_error,
                 effective_timeout=effective_timeout,
+                usage=usage,
             )
         finally:
             if container is not None:
@@ -694,6 +711,27 @@ class OpenCodeRunner:
             )
         return stdout, stderr
 
+    async def _capture_usage(
+        self,
+        request: RunnerRequest,
+        container: DockerContainer,
+    ) -> ContainerUsage | None:
+        """Read Docker usage once, before the container is removed.
+
+        Usage is observability only: a daemon without ``stats`` support must not
+        fail a completed run, so every error maps to ``None`` and ``cpu_ms`` /
+        ``peak_memory_mb`` stay unset rather than guessed.
+        """
+        try:
+            return await asyncio.to_thread(container.usage)
+        except Exception as exc:  # usage must never fail the run
+            logger.warning(
+                "runner_usage_unavailable run=%s error_type=%s",
+                request.run_id,
+                type(exc).__name__,
+            )
+            return None
+
     def _build_result(
         self,
         request: RunnerRequest,
@@ -707,6 +745,7 @@ class OpenCodeRunner:
         timed_out: bool,
         wait_error: DockerClientError | None,
         effective_timeout: float,
+        usage: ContainerUsage | None = None,
     ) -> RunnerResult:
         parsed = parse_jsonl(stdout.splitlines())
         safe_stderr = self._sanitize_stderr(stderr)
@@ -747,6 +786,8 @@ class OpenCodeRunner:
             background_jobs=parsed.background_jobs,
             duration_ms=int((self._clock() - started) * 1000),
             container_id=container_id,
+            cpu_ms=usage.cpu_ms if usage is not None else None,
+            peak_memory_mb=usage.peak_memory_mb if usage is not None else None,
         )
 
         if timed_out:
@@ -832,7 +873,14 @@ class OpenCodeRunner:
         return result
 
     def _log_finished(self, result: RunnerResult, spec: ContainerSpec) -> None:
-        logger.info(
+        observe_histogram("opencode_duration_seconds", max(result.duration_ms, 0) / 1000.0)
+        if result.counts.retry:
+            for _ in range(result.counts.retry):
+                inc_counter("retries_total", {"reason": "opencode"})
+        log_event(
+            logger,
+            logging.INFO,
+            None if result.ok else "failed",
             "runner_finished run=%s ok=%s exit_code=%s timed_out=%s error_code=%s "
             "text_chars=%s tools=%s retries=%s background_waits=%s malformed=%s "
             "duration_ms=%s image=%s",
@@ -848,6 +896,16 @@ class OpenCodeRunner:
             result.counts.malformed,
             result.duration_ms,
             spec.image,
+            run_id=result.run_id,
+            stage="b_finished",
+            opencode_ms=result.duration_ms,
+            tokens_input=result.tokens_input,
+            tokens_output=result.tokens_output,
+            cpu_ms=result.cpu_ms,
+            peak_memory_mb=result.peak_memory_mb,
+            opencode_version=self._settings.opencode_version,
+            model=self._settings.opencode_model,
+            error_code=result.error_code,
         )
 
     def _failure(
@@ -873,12 +931,20 @@ class OpenCodeRunner:
             duration_ms=int((self._clock() - started) * 1000),
             container_id=container_id,
         )
-        logger.warning(
+        log_event(
+            logger,
+            logging.WARNING,
+            "failed",
             "runner_failed run=%s error_code=%s retryable=%s error=%s",
             request.run_id,
             code,
             retryable,
             result.error_message,
+            run_id=request.run_id,
+            stage="b_failed",
+            error_code=code,
+            error_class=kind.value,
+            reason=code,
         )
         return result
 

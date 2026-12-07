@@ -1,0 +1,29 @@
+Dry-run fixture response. Russian review.
+
+BEGIN_REVIEW_JSON
+{
+  "schema_version": "1.0",
+  "purpose": "review",
+  "repo": "dry-run/local",
+  "pr_number": 1,
+  "head_sha": "__HEAD_SHA__",
+  "event": "COMMENT",
+  "summary": "Изменение небольшое и по делу: в src/app.py значение обновлено, добавлен новый модуль. Проверил обработку ошибок и граничные случаи — замечание одно, оно ниже. Тесты на новую ветку кода не добавлены.",
+  "review_complete": true,
+  "incomplete_reason": null,
+  "suspected_injection": false,
+  "findings": [
+    {
+      "id": "F-1",
+      "severity": "minor",
+      "path": "src/app.py",
+      "line": 1,
+      "side": "RIGHT",
+      "start_line": null,
+      "start_side": null,
+      "title": "Нет теста на новое значение",
+      "message": "Значение изменилось, но теста на него нет. Добавьте проверку, чтобы регрессия не прошла незамеченной."
+    }
+  ]
+}
+END_REVIEW_JSON

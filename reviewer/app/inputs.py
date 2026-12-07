@@ -13,6 +13,8 @@ from uuid import UUID
 
 from app.config import Settings
 from app.github import PullRequestInfo, ReviewComment
+from app.language import detect_review_language
+from app.review_validation import ReviewCaps
 
 REVIEW_EVENT: Final[str] = "COMMENT"
 
@@ -25,20 +27,26 @@ def build_task_payload(
     pr_number: int,
     head_sha: str,
     dry_run: bool,
+    pr_payload: Mapping[str, object],
 ) -> dict[str, object]:
-    """Build ``task.json``: identifiers, caps and output policy for B."""
+    """Build ``task.json``: identifiers, resolved language, caps and policy for B."""
+    # The caps B receives are exactly the ones C will apply: ``from_settings``
+    # clamps configured values to the schema safety maxima (D-133). Writing raw
+    # settings here would advertise a limit C silently truncates.
+    caps = ReviewCaps.from_settings(settings)
     return {
         "run_id": str(run_id),
         "repo": repo_full_name.strip().lower(),
         "pr_number": pr_number,
         "head_sha": head_sha.strip().lower(),
-        "review_language": settings.review_language,
+        # D-130: C resolves ``auto`` before B runs; B reads the concrete value.
+        "review_language": detect_review_language(settings, pr_payload),
         "caps": {
-            "findings": settings.max_findings,
-            "inline_findings": settings.max_inline_findings,
-            "summary_chars": settings.max_summary_chars,
-            "finding_message_chars": settings.max_finding_message_chars,
-            "finding_title_chars": settings.max_finding_title_chars,
+            "findings": caps.max_findings,
+            "inline_findings": caps.max_inline_findings,
+            "summary_chars": caps.max_summary_chars,
+            "finding_message_chars": caps.max_finding_message_chars,
+            "finding_title_chars": caps.max_finding_title_chars,
         },
         "event": REVIEW_EVENT,
         "dry_run": dry_run,

@@ -44,8 +44,11 @@ from pydantic import ValidationError
 from app.config import Settings
 from app.review_schema import (
     INCOMPLETE_REASON_PRIORITY,
+    MAX_FINDING_MESSAGE_CHARS,
+    MAX_FINDING_TITLE_CHARS,
     MAX_FINDINGS,
     MAX_INLINE_FINDINGS,
+    MAX_SUMMARY_CHARS,
     SEVERITY_ORDER,
     Finding,
     IncompleteReason,
@@ -147,15 +150,39 @@ class ReviewContext:
 
 @dataclass(frozen=True)
 class ReviewCaps:
-    """Finding caps; values are clamped to the spec §6.3 safety maxima."""
+    """Finding and text caps; values are clamped to the spec §6.3 §5.4 maxima.
+
+    The defaults are the schema constants; D-133 makes the same values
+    configurable and applies them on the validation path. A configured value
+    below the default tightens validation; a value above the default cannot
+    raise the schema's hard maximum.
+    """
 
     max_findings: int = MAX_FINDINGS
     max_inline_findings: int = MAX_INLINE_FINDINGS
+    max_summary_chars: int = MAX_SUMMARY_CHARS
+    max_finding_message_chars: int = MAX_FINDING_MESSAGE_CHARS
+    max_finding_title_chars: int = MAX_FINDING_TITLE_CHARS
 
     def normalized(self) -> ReviewCaps:
         return ReviewCaps(
-            max_findings=min(max(int(self.max_findings), 0), MAX_FINDINGS),
-            max_inline_findings=min(max(int(self.max_inline_findings), 0), MAX_INLINE_FINDINGS),
+            max_findings=_clamp(self.max_findings, MAX_FINDINGS, minimum=0),
+            max_inline_findings=_clamp(
+                self.max_inline_findings,
+                MAX_INLINE_FINDINGS,
+                minimum=0,
+            ),
+            max_summary_chars=_clamp(self.max_summary_chars, MAX_SUMMARY_CHARS, minimum=1),
+            max_finding_message_chars=_clamp(
+                self.max_finding_message_chars,
+                MAX_FINDING_MESSAGE_CHARS,
+                minimum=1,
+            ),
+            max_finding_title_chars=_clamp(
+                self.max_finding_title_chars,
+                MAX_FINDING_TITLE_CHARS,
+                minimum=1,
+            ),
         )
 
     @classmethod
@@ -163,7 +190,14 @@ class ReviewCaps:
         return cls(
             max_findings=settings.max_findings,
             max_inline_findings=settings.max_inline_findings,
+            max_summary_chars=settings.max_summary_chars,
+            max_finding_message_chars=settings.max_finding_message_chars,
+            max_finding_title_chars=settings.max_finding_title_chars,
         ).normalized()
+
+
+def _clamp(value: int, ceiling: int, *, minimum: int) -> int:
+    return min(max(int(value), minimum), ceiling)
 
 
 @dataclass(frozen=True)
@@ -406,6 +440,7 @@ def validate_review_response(
     issues.extend(_duplicate_id_issues(review))
     issues.extend(_context_issues(review, context))
     issues.extend(_path_issues(review, expected_paths))
+    issues.extend(_configured_length_issues(review, effective_caps))
     if issues:
         return _failure(
             _primary_error(issues),
@@ -676,6 +711,42 @@ def _path_issues(review: ReviewJson, changed_paths: frozenset[str]) -> list[Vali
         for index, finding in enumerate(review.findings)
         if finding.path not in changed_paths
     ]
+
+
+def _configured_length_issues(review: ReviewJson, caps: ReviewCaps) -> list[ValidationIssue]:
+    """Apply the configured text caps (D-133) after the schema's hard maxima.
+
+    The schema constants remain absolute maximums; a smaller configured cap is
+    a job-level tightening. A violation is reported as a schema error so the
+    normal one-repair path applies.
+    """
+    issues: list[ValidationIssue] = []
+    if len(review.summary) > caps.max_summary_chars:
+        issues.append(
+            ValidationIssue(
+                code=IssueCode.SCHEMA_INVALID,
+                field="summary",
+                reason=f"must be at most {caps.max_summary_chars} characters",
+            )
+        )
+    for index, finding in enumerate(review.findings):
+        if len(finding.title) > caps.max_finding_title_chars:
+            issues.append(
+                ValidationIssue(
+                    code=IssueCode.SCHEMA_INVALID,
+                    field=f"findings[{index}].title",
+                    reason=f"must be at most {caps.max_finding_title_chars} characters",
+                )
+            )
+        if len(finding.message) > caps.max_finding_message_chars:
+            issues.append(
+                ValidationIssue(
+                    code=IssueCode.SCHEMA_INVALID,
+                    field=f"findings[{index}].message",
+                    reason=f"must be at most {caps.max_finding_message_chars} characters",
+                )
+            )
+    return issues
 
 
 def _primary_error(issues: Sequence[ValidationIssue]) -> ReviewErrorCode:

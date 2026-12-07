@@ -105,6 +105,8 @@ class Settings(BaseSettings):
     run_root_host_path: Path | None = None
     lease_seconds: int = Field(default=900, ge=1)
     heartbeat_seconds: int = Field(default=30, ge=1)
+    # Periodic sweeper interval (D-132). Startup recovery still runs once.
+    sweeper_interval_seconds: int = Field(default=300, ge=30)
 
     # Review output caps.
     max_findings: int = Field(default=40, ge=1)
@@ -151,6 +153,12 @@ class Settings(BaseSettings):
     b_memory_limit: str = "2g"
     b_pids_limit: int = Field(default=256, ge=1)
     b_tmpfs_size: str = "512m"
+
+    # Observability (spec §12.1, D-131).
+    log_format: Literal["json", "text"] = "json"
+    # Prometheus scrape port for the processes without an HTTP server
+    # (worker/poller, spec §12.2, T-16). ``0`` disables the listener.
+    metrics_port: int = Field(default=9100, ge=0, le=65535)
 
     # Retention (accepted, not MVP priority).
     log_retention_days: int = Field(default=30, ge=1)

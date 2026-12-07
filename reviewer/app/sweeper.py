@@ -1,22 +1,22 @@
 """Restart recovery and stale-state sweeper for the worker.
 
 `WORKER_CONCURRENCY` is 1 in the reference deployment, but a crashed worker
-must not lose a claimed job. On startup the sweeper:
+must not lose a claimed job. On startup and periodically (D-132) the sweeper:
 
 * returns jobs whose lease expired to ``queued`` (bounded by
   ``MAX_TRANSIENT_RETRIES``) or fails them with ``dead_letter=true``;
 * closes runs whose job already reached a terminal state;
 * deletes expired ``pr_locks``;
 * removes run directories older than 24 hours that are not held by a claimed
-  job. Foreign entries under ``RUN_ROOT`` are never touched.
-
-Stale B containers are intentionally out of scope: B does not exist before
-T-5. The extension point is the checkout/container layer, not this state
-machine.
+  job. Foreign entries under ``RUN_ROOT`` are never touched;
+* removes stale B containers labeled ``reviewer-run`` that do not belong to an
+  active run (spec §9.3). Container cleanup is opt-in through an injected
+  cleaner; without one the sweeper stays a pure state machine.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -29,6 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.checkout import STALE_RUN_DIR_AGE, CheckoutService
 from app.config import Settings
+from app.docker_client import RunContainerGc
 from app.models import Job, JobStatus, PrLock, Run, RunStatus
 
 logger = logging.getLogger(__name__)
@@ -81,6 +82,7 @@ class SweepReport:
     closed_runs: int = 0
     removed_locks: int = 0
     removed_run_dirs: int = 0
+    removed_containers: int = 0
 
 
 class Sweeper:
@@ -92,14 +94,18 @@ class Sweeper:
         settings: Settings,
         checkout: CheckoutService,
         *,
+        containers: RunContainerGc | None = None,
         clock: Callable[[], datetime] | None = None,
         stale_run_dir_age: timedelta = STALE_RUN_DIR_AGE,
+        stale_container_age: timedelta = STALE_RUN_DIR_AGE,
     ) -> None:
         self._session_factory = session_factory
         self._settings = settings
         self._checkout = checkout
+        self._containers = containers
         self._clock = clock if clock is not None else (lambda: datetime.now(UTC))
         self._stale_run_dir_age = stale_run_dir_age
+        self._stale_container_age = stale_container_age
 
     def now(self) -> datetime:
         value = self._clock()
@@ -116,6 +122,7 @@ class Sweeper:
             active_run_ids=active_run_ids,
             older_than=self._stale_run_dir_age,
         )
+        removed_containers = await self._remove_stale_containers(active_run_ids)
         report = SweepReport(
             requeued_jobs=requeued,
             failed_jobs=failed,
@@ -123,6 +130,7 @@ class Sweeper:
             closed_runs=closed_runs,
             removed_locks=removed_locks,
             removed_run_dirs=len(removed_dirs),
+            removed_containers=removed_containers,
         )
         if any(
             (
@@ -131,19 +139,65 @@ class Sweeper:
                 report.closed_runs,
                 report.removed_locks,
                 report.removed_run_dirs,
+                report.removed_containers,
             )
         ):
             logger.info(
                 "sweeper_completed requeued=%s failed=%s recovered_runs=%s "
-                "closed_runs=%s removed_locks=%s removed_dirs=%s",
+                "closed_runs=%s removed_locks=%s removed_dirs=%s removed_containers=%s",
                 report.requeued_jobs,
                 report.failed_jobs,
                 report.recovered_runs,
                 report.closed_runs,
                 report.removed_locks,
                 report.removed_run_dirs,
+                report.removed_containers,
             )
         return report
+
+    async def _remove_stale_containers(self, active_run_ids: frozenset[UUID]) -> int:
+        """Remove old B containers that no active run owns (spec §9.3, D-132)."""
+        if self._containers is None:
+            return 0
+        try:
+            containers = await asyncio.to_thread(self._containers.list_run_containers)
+        except Exception as exc:
+            logger.warning(
+                "sweeper_container_list_failed error_type=%s",
+                type(exc).__name__,
+            )
+            return 0
+        threshold = self.now() - self._stale_container_age
+        removed = 0
+        for container in containers:
+            if not container.container_id or container.run_id is None:
+                # Foreign or unlabeled container: never touch it.
+                continue
+            if container.run_id in active_run_ids:
+                continue
+            if container.created_at is None or container.created_at >= threshold:
+                continue
+            try:
+                deleted = await asyncio.to_thread(
+                    self._containers.remove_container,
+                    container.container_id,
+                )
+            except Exception as exc:
+                logger.warning(
+                    "sweeper_container_remove_failed run=%s error_type=%s",
+                    container.run_id,
+                    type(exc).__name__,
+                )
+                continue
+            if deleted:
+                removed += 1
+                logger.info(
+                    "sweeper_container_removed run=%s container=%s running=%s",
+                    container.run_id,
+                    container.container_id,
+                    container.running,
+                )
+        return removed
 
     async def _recover_expired_leases(self) -> tuple[int, int, int]:
         now = self.now()
@@ -304,6 +358,7 @@ class Sweeper:
 __all__ = [
     "ACTIVE_RUN_STATUSES",
     "MAX_SWEEP_BATCH",
+    "STARTED_RUN_STATUSES",
     "TERMINAL_JOB_STATUSES",
     "SweepReport",
     "Sweeper",

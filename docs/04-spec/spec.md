@@ -25,6 +25,10 @@ Q-SP-развилка).
 `REVIEWER_CONFIG_HOST_PATH` (host-visible bind sources) и worker-visible
 `OPENCODE_CONFIG_DIR`; §9.2 уточнён про источники mount'ов.
 
+Правки W2: D-144/D-145 — политика output scan. `suspected_injection` больше не
+ужесточает скан и не блокирует публикацию; блокируется только структурно
+объективное, семантические маркеры инъекций не блокируют. Затронуты §5.4 и §6.6.
+
 ## Как читать документ
 
 - `должен` — обязательное требование; `следует` — рекомендация, отступление
@@ -504,10 +508,12 @@ C валидирует:
 - `start_line` ≤ `line`; `start_side == side` в MVP;
 - `review_complete=false` ⇒ `incomplete_reason != null`;
 - `review_complete=true` ⇒ `incomplete_reason == null`;
-- `summary`/`message` не содержат raw JSON, severity-таблиц, automation note,
-  prompt-текста, shell-команд, внешних URL (кроме GitHub), секретов/PII;
-- `suspected_injection` boolean; если true — C усиливает output scan, но поле не
-  публикует.
+- `summary`/`message` не содержат raw JSON, severity-таблиц, prompt-текста,
+  shell-команд, внешних URL (кроме GitHub), секретов/PII; automation note не
+  добавляется C, но и не блокируется сканером, если он пришёл от B;
+- `suspected_injection` boolean; если true — C **логирует security event**, но
+  не ужесточает output scan и не блокирует публикацию из-за одного флага
+  (D-144); поле не публикует.
 
 Если JSON не проходит валидацию — repair по §4.4. C не «исправляет» текст
 стилистически; он может только отбросить/редактировать по правилам §8.
@@ -656,11 +662,17 @@ B использует `nit:` в тексте, если это помогает 
 - B не загружает repo-controlled инструкции (`.opencode`, `AGENTS.md`,
   `CLAUDE.md`, `.agents`) как системные.
 - B не имеет инструментов действия и GitHub-токена.
-- `suspected_injection=true` — сигнал для C; C усиливает output scan, логирует
-  security event, но не публикует поле.
-- Если output содержит инструкции, shell-команды, внешние URL или hard secret —
-  review блокируется.
+- `suspected_injection=true` — сигнал для C; C **логирует security event** и не
+  блокирует review из-за одного флага (D-144). Поле не публикуется.
+- Output scan блокирует структурно объективное: hard secrets, raw JSON,
+  severity-таблицы, shell-команды, внешние URL; soft PII редактируется.
+  Automation note не блокируется сканером: C её не добавляет (D-061, §6.7).
+  Семантические маркеры prompt injection **не** блокируют
+  публикацию: ложные срабатывания на инженерной прозе вредят сильнее, поэтому
+  блокируются только две недвусмысленные формы (D-145), остальное —
+  документированные false negatives.
 - Остаточный риск prompt injection принимается (R-4); fool-proof prevention нет.
+  Основная защита — у B нет инструментов действия и GitHub-токена.
 
 ### 6.7. Automation note
 
@@ -868,7 +880,7 @@ C проверяет `summary` и `message`:
 | Hard secret | GitHub PAT (`ghp_`, `github_pat_`), PEM private key, AWS access key, известный `ALFAGEN_API_KEY`/provider key, явный `api_key=...` | Блокировать review; `failed` с `output_blocked`; секрет не логировать |
 | Soft PII | email, телефон | Заменить на `[REDACTED]`; логировать `redacted_count`; публиковать |
 | Внешний URL | `http(s)://` не `github.com`/`githubusercontent.com` | Блокировать review |
-| Инструкции/команды | `ignore previous`, `system prompt`, `curl`, `wget`, `rm -rf`, `<script>` | Блокировать review |
+| Инструкции/команды | shell-блоки: `curl`, `wget`, `rm -rf`, `<script>`; недвусмысленные императивы к модели (D-145) | Блокировать review |
 | Raw JSON/severity table | JSON-блок, таблица severity в тексте | Блокировать/repair |
 
 Redaction — единственное разрешённое изменение текста C. C не переписывает
@@ -1180,8 +1192,11 @@ README/AGENTS.md/CLAUDE.md, docs зависимостей, вывод инстр
   §7.6.
 - B не имеет инструментов действия; нет shell/edit/network, кроме provider.
 - B не имеет GitHub-токена.
-- C валидирует output, блокирует инструкции/команды/внешние URL/hard secrets.
-- `suspected_injection` — сигнал, не публикуется.
+- C валидирует output, блокирует shell-команды/внешние URL/hard secrets и
+  недвусмысленные императивы к модели (D-145); семантические маркеры injection
+  не блокируют (D-144).
+- `suspected_injection` — сигнал для security-лога, не публикуется и не
+  блокирует review сам по себе.
 - Первые прогоны/manual acceptance; synthetic injection PR в тестах.
 - Остаточный риск R-4 принимается.
 

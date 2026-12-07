@@ -9,10 +9,11 @@ C app (D-079).
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Protocol
+from typing import Final, Protocol
 from uuid import UUID
 
 from docker import DockerClient as SdkDockerClient
@@ -21,14 +22,23 @@ from docker.errors import DockerException, ImageNotFound, NotFound
 from docker.types import Mount as SdkMount
 
 __all__ = [
+    "RUN_CONTAINER_LABEL",
     "ContainerMount",
     "ContainerSpec",
+    "ContainerUsage",
     "DockerClient",
     "DockerClientError",
     "DockerContainer",
     "DockerImageMissingError",
     "DockerSdkClient",
+    "RunContainerGc",
+    "RunContainerRef",
 ]
+
+# Label the runner puts on every B container (``app.runner.LABEL_RUN``).
+# Kept as a duplicate constant here so the Docker boundary does not import the
+# runner module (which would create an import cycle).
+RUN_CONTAINER_LABEL: Final[str] = "reviewer-run"
 
 
 class DockerClientError(Exception):
@@ -37,6 +47,21 @@ class DockerClientError(Exception):
 
 class DockerImageMissingError(DockerClientError):
     """The configured B image is not present locally; never pull implicitly."""
+
+
+@dataclass(frozen=True)
+class ContainerUsage:
+    """Resource totals reported by the Docker daemon for one container.
+
+    ``cpu_ms`` is the container CPU time from ``cpu_stats.cpu_usage.total_usage``
+    (nanoseconds since start, converted to milliseconds). ``peak_memory_mb`` is
+    the peak RSS in MiB from ``memory_stats.peak`` (falling back to
+    ``max_usage``). A field is ``None`` when the daemon does not report it; the
+    runner never invents a value.
+    """
+
+    cpu_ms: int | None = None
+    peak_memory_mb: int | None = None
 
 
 @dataclass(frozen=True)
@@ -87,6 +112,24 @@ class DockerContainer(Protocol):
 
     def remove(self, *, force: bool) -> None: ...
 
+    def usage(self) -> ContainerUsage | None: ...
+
+
+@dataclass(frozen=True)
+class RunContainerRef:
+    """One stale B container as seen by the sweeper (D-132).
+
+    ``run_id`` is parsed from the ``reviewer-run`` label; ``created_at`` is the
+    container creation time used for the age guard. Both may be ``None`` when
+    the daemon does not report them, in which case the sweeper leaves the
+    container alone instead of guessing.
+    """
+
+    container_id: str
+    run_id: UUID | None
+    created_at: datetime | None
+    running: bool
+
 
 class DockerClient(Protocol):
     """Docker operations used by :class:`app.runner.OpenCodeRunner`."""
@@ -100,6 +143,72 @@ class DockerClient(Protocol):
     def create_container(self, spec: ContainerSpec) -> DockerContainer: ...
 
     def close(self) -> None: ...
+
+
+class RunContainerGc(Protocol):
+    """Minimal Docker surface the sweeper needs for stale-container GC (D-132)."""
+
+    def list_run_containers(self) -> Sequence[RunContainerRef]: ...
+
+    def remove_container(self, container_id: str) -> bool: ...
+
+
+def _parse_run_id(value: object) -> UUID | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        return UUID(value.strip())
+    except ValueError:
+        return None
+
+
+def _container_labels(attrs: object) -> Mapping[str, object] | None:
+    """Read the container labels from docker-py ``Container.attrs``.
+
+    docker-py puts user labels under ``attrs["Config"]["Labels"]``; the
+    top-level ``attrs["Labels"]`` is not part of the inspect response. Older
+    payloads/fakes may still expose a top-level ``Labels`` mapping, so that is
+    kept as a defensive fallback. ``None`` means "no labels available".
+    """
+    if not isinstance(attrs, Mapping):
+        return None
+    config = attrs.get("Config")
+    if isinstance(config, Mapping):
+        labels = config.get("Labels")
+        if isinstance(labels, Mapping):
+            return labels
+    labels = attrs.get("Labels")
+    if isinstance(labels, Mapping):
+        return labels
+    return None
+
+
+def _container_running(attrs: object) -> bool:
+    """Read ``State.Running`` from ``Container.attrs``; ``False`` when absent."""
+    if not isinstance(attrs, Mapping):
+        return False
+    state = attrs.get("State")
+    return isinstance(state, Mapping) and state.get("Running") is True
+
+
+def _parse_created(value: object) -> datetime | None:
+    """Parse a Docker ``Created`` timestamp; ``None`` when absent/unparseable."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text_value = value.strip()
+    # Docker returns nanosecond precision; fromisoformat accepts at most µs.
+    if text_value.endswith("Z"):
+        text_value = text_value[:-1] + "+00:00"
+    match = re.match(r"^(.*\.\d{6})\d+([+-]\d{2}:?\d{2})$", text_value)
+    if match is not None:
+        text_value = match.group(1) + match.group(2)
+    try:
+        parsed = datetime.fromisoformat(text_value)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
 
 
 def _message(exc: BaseException) -> str:
@@ -147,6 +256,41 @@ class _SdkContainer:
         if isinstance(data, str):
             return data.encode("utf-8", errors="replace")
         raise DockerClientError("docker logs returned an unexpected value")
+
+    def usage(self) -> ContainerUsage | None:
+        """One non-streaming ``stats`` sample, mapped to spec §12.1 fields.
+
+        ``stream=False`` returns a single CPU sample, so no CPU *percentage* can
+        be derived, but ``cpu_usage.total_usage`` is the absolute container CPU
+        time in nanoseconds — exactly ``cpu_ms``. The peak memory is read from
+        the same payload. Any daemon error is reported as ``None`` (the run is
+        already finished; usage is observability, not correctness).
+        """
+        try:
+            stats = self._container.stats(stream=False)  # type: ignore[attr-defined]
+        except (DockerException, NotImplementedError):
+            return None
+        if not isinstance(stats, Mapping):
+            return None
+        cpu_ms: int | None = None
+        cpu_stats = stats.get("cpu_stats")
+        if isinstance(cpu_stats, Mapping):
+            cpu_usage = cpu_stats.get("cpu_usage")
+            if isinstance(cpu_usage, Mapping):
+                total_usage = cpu_usage.get("total_usage")
+                if isinstance(total_usage, int) and not isinstance(total_usage, bool):
+                    cpu_ms = max(total_usage, 0) // 1_000_000
+        peak_memory_mb: int | None = None
+        memory_stats = stats.get("memory_stats")
+        if isinstance(memory_stats, Mapping):
+            peak = memory_stats.get("peak")
+            if not isinstance(peak, int) or isinstance(peak, bool):
+                peak = memory_stats.get("max_usage")
+            if isinstance(peak, int) and not isinstance(peak, bool):
+                peak_memory_mb = max(peak, 0) // (1024 * 1024)
+        if cpu_ms is None and peak_memory_mb is None:
+            return None
+        return ContainerUsage(cpu_ms=cpu_ms, peak_memory_mb=peak_memory_mb)
 
     def stop(self, *, timeout: int) -> None:
         try:
@@ -200,17 +344,54 @@ class DockerSdkClient:
             raise DockerClientError(_message(exc)) from exc
 
     def remove_run_containers(self, run_id: UUID) -> int:
+        containers = self._list_sdk_containers(f"{RUN_CONTAINER_LABEL}={run_id}")
+        return self._remove_sdk_containers(containers)
+
+    def list_run_containers(self) -> Sequence[RunContainerRef]:
+        """List every B container carrying the ``reviewer-run`` label."""
+        containers = self._list_sdk_containers(RUN_CONTAINER_LABEL)
+        result: list[RunContainerRef] = []
+        for container in containers:
+            attrs = getattr(container, "attrs", None)
+            labels = _container_labels(attrs)
+            created = attrs.get("Created") if isinstance(attrs, Mapping) else None
+            result.append(
+                RunContainerRef(
+                    container_id=str(getattr(container, "id", "") or ""),
+                    run_id=_parse_run_id(
+                        labels.get(RUN_CONTAINER_LABEL) if labels is not None else None
+                    ),
+                    created_at=_parse_created(created),
+                    running=_container_running(attrs),
+                )
+            )
+        return result
+
+    def remove_container(self, container_id: str) -> bool:
+        """Force-remove one container by id; ``False`` when it is already gone."""
         try:
-            containers = self._client.containers.list(
+            container = self._client.containers.get(container_id)
+        except NotFound:
+            return False
+        except DockerException as exc:
+            raise DockerClientError(_message(exc)) from exc
+        return self._remove_sdk_containers([container]) > 0
+
+    def _list_sdk_containers(self, label_filter: str) -> Sequence[object]:
+        try:
+            containers: Sequence[object] = self._client.containers.list(
                 all=True,
-                filters={"label": f"reviewer-run={run_id}"},
+                filters={"label": label_filter},
             )
         except DockerException as exc:
             raise DockerClientError(_message(exc)) from exc
+        return containers
+
+    def _remove_sdk_containers(self, containers: Sequence[object]) -> int:
         removed = 0
         for container in containers:
             try:
-                container.remove(force=True)
+                container.remove(force=True)  # type: ignore[attr-defined]
             except NotFound:
                 continue
             except DockerException as exc:

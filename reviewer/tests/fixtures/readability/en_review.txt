@@ -1,0 +1,29 @@
+Dry-run fixture response. English review.
+
+BEGIN_REVIEW_JSON
+{
+  "schema_version": "1.0",
+  "purpose": "review",
+  "repo": "dry-run/local",
+  "pr_number": 1,
+  "head_sha": "__HEAD_SHA__",
+  "event": "COMMENT",
+  "summary": "The change is small and focused: one value is updated in src/app.py and a new module is added. I checked error handling and the boundaries around the new module; the only remark is below.",
+  "review_complete": true,
+  "incomplete_reason": null,
+  "suspected_injection": false,
+  "findings": [
+    {
+      "id": "F-1",
+      "severity": "minor",
+      "path": "src/new_module.py",
+      "line": 1,
+      "side": "RIGHT",
+      "start_line": null,
+      "start_side": null,
+      "title": "No test for the new module",
+      "message": "The new module is not covered by a test. Add a small check so a regression in the new behaviour is caught."
+    }
+  ]
+}
+END_REVIEW_JSON

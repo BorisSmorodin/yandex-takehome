@@ -6,7 +6,7 @@ import threading
 from dataclasses import dataclass, field
 from uuid import UUID
 
-from app.docker_client import ContainerSpec
+from app.docker_client import ContainerSpec, ContainerUsage
 
 
 class FakeContainer:
@@ -25,6 +25,8 @@ class FakeContainer:
         stop_error: Exception | None = None,
         remove_error: Exception | None = None,
         logs_error: Exception | None = None,
+        usage: ContainerUsage | None = None,
+        usage_error: Exception | None = None,
     ) -> None:
         self._id = container_id
         self.stdout = stdout
@@ -36,6 +38,9 @@ class FakeContainer:
         self.stop_error = stop_error
         self.remove_error = remove_error
         self.logs_error = logs_error
+        self._usage = usage
+        self.usage_error = usage_error
+        self.usage_calls = 0
         self.started = False
         self.stopped = False
         self.removed = False
@@ -72,6 +77,12 @@ class FakeContainer:
         if stderr and not stdout:
             return self.stderr
         return self.stdout + self.stderr
+
+    def usage(self) -> ContainerUsage | None:
+        self.usage_calls += 1
+        if self.usage_error is not None:
+            raise self.usage_error
+        return self._usage
 
     def stop(self, *, timeout: int) -> None:
         self.stopped = True

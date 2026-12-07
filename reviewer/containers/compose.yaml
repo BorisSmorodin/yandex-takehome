@@ -60,6 +60,11 @@ x-app-environment: &app-environment
   DB_RETENTION_DAYS: "${DB_RETENTION_DAYS:-30}"
   DELIVERY_RETENTION_DAYS: "${DELIVERY_RETENTION_DAYS:-7}"
   DEBUG_ARTIFACT_RETENTION_HOURS: "${DEBUG_ARTIFACT_RETENTION_HOURS:-24}"
+  # Structured JSON logs on stdout (spec §12.1); `text` only for local dev.
+  LOG_FORMAT: "${LOG_FORMAT:-json}"
+  # Prometheus scrape port for worker/poller (no HTTP server of their own).
+  # Served on the Compose internal network only; never publish this port.
+  METRICS_PORT: "${METRICS_PORT:-9100}"
 
 # C worker only. The provider key is needed by C to inject it into the ephemeral
 # B container; it is never passed to the API process and never logged.
@@ -75,6 +80,8 @@ x-worker-environment: &worker-environment
   RUN_ROOT: "/var/lib/reviewer/runs"
   RUN_ROOT_HOST_PATH: "${RUN_ROOT_HOST_PATH:-${PWD}/runs}"
   REVIEWER_CONFIG_HOST_PATH: "${REVIEWER_CONFIG_HOST_PATH:-${PWD}/agent}"
+  # Periodic sweeper interval in seconds (D-132); startup recovery is separate.
+  SWEEPER_INTERVAL_SECONDS: "${SWEEPER_INTERVAL_SECONDS:-300}"
   # Optional internal CA bundle (D-111): absolute host path to a PEM file that
   # is bind-mounted read-only into B at /opt/reviewer/ca/ca.pem. Empty = B uses
   # only the public roots baked into the image. The PEM is never committed.

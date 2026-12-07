@@ -51,14 +51,21 @@ def _run[T](coroutine: Coroutine[Any, Any, T]) -> T:
 
 
 def _task_payload(run_id: UUID) -> dict[str, object]:
-    # Exactly the spec §5.8 task.json fields.
+    # Exactly the spec §5.8 task.json fields; ``review_language`` is the value
+    # C resolves from ``auto`` (D-130), never the raw setting.
     return {
         "run_id": str(run_id),
         "repo": REPO_FULL_NAME,
         "pr_number": 42,
         "head_sha": "a" * 40,
-        "review_language": "auto",
-        "caps": {"findings": 40, "inline_findings": 25},
+        "review_language": "en",
+        "caps": {
+            "findings": 40,
+            "inline_findings": 25,
+            "summary_chars": 8000,
+            "finding_message_chars": 4000,
+            "finding_title_chars": 200,
+        },
         "event": "COMMENT",
         "dry_run": False,
     }
