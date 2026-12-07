@@ -251,7 +251,7 @@ docker run --rm \
 
 ### Внутренний CA и TLS (D-111)
 
-`alfagen.moscow.alfaintra.net` использует внутренний CA Alfa-Bank, которого нет
+`alfagen.example.internal` использует внутренний CA Alfa-Bank, которого нет
 в публичном trust store Alpine-образа B. Без дополнительного PEM запрос B к
 провайдеру падает: `certificate verify failed`.
 

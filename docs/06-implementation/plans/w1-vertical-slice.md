@@ -136,7 +136,7 @@ D-124 вердикты раундов 6–9; D-125 T-10 `APPROVE` (раунд 10
 |---|---|---|---|---|
 | B-1 | blocker | T-10: PR #1 — non-draft same-repo `live-review-probe` → `main`; https://github.com/BorisSmorodin/yandex-takehome/pull/1 (D-110) | пользователь | resolved |
 | B-2 | dependency | P-1 PAT: получен и проверен live — ревью и комментарии успешно опубликованы от имени Романа (reviews `6160324349`/`6160504444`/`6160814110`) | пользователь | resolved |
-| B-3 | dependency | P-3 Alfagen: ключ получен, модель `VIP-EVC-DeepSeek-V4.1-Flash` ответила; TLS к `alfagen.moscow.alfaintra.net` проходит после CA bundle (D-111/D-113); три live-прогона дали валидный JSON | пользователь | resolved |
+| B-3 | dependency | P-3 Alfagen: ключ получен, модель `VIP-EVC-DeepSeek-V4.1-Flash` ответила; TLS к `alfagen.example.internal` проходит после CA bundle (D-111/D-113); три live-прогона дали валидный JSON | пользователь | resolved |
 | B-4 | dependency | P-4 Docker/Compose и socket: canonical builds `reviewer-app:local`/`reviewer-b:2.4.2` + probe (`DOCKER_GID=0`); риск D-079 | пользователь/implementer | resolved |
 | B-5 | dependency | P-7 секреты: `GITHUB_PAT`/`ALFAGEN_API_KEY` заполнены только в gitignored `reviewer/containers/.env`; в репозитории, логах и образе B секретов нет (verifier T-10 §3.7) | пользователь | resolved |
 | B-6 | note | P-2 webhook не обязателен для live-check W1; T-3 остаётся кодом | — | resolved |
@@ -264,7 +264,7 @@ T-1…T-11 verified (APPROVE). T-10 live-прогон выполнен, fix roun
 |---|---|---|---|
 | P-1 | PAT Романа с доступом к `yandex-takehome` и review/comment | **resolved**: ключ получен; live опубликованы reviews `6160324349`/`6160504444`/`6160814110`/`6211442827` (comment + inline работают); ротация ключа отложена — технический долг B-9 (D-122/D-126), §11 | T-3/T-8/T-10 |
 | P-2 | webhook + secret/tunnel | optional | T-3 код; live-check не зависит |
-| P-3 | `alfagen`, модель `VIP-EVC-DeepSeek-V4.1-Flash`, ключ | **resolved**: ключ получен, модель отвечает, TLS к `alfagen.moscow.alfaintra.net` проходит с CA bundle (D-111/D-113); три прогона дали валидный JSON | T-5/T-6/T-10 |
+| P-3 | `alfagen`, модель `VIP-EVC-DeepSeek-V4.1-Flash`, ключ | **resolved**: ключ получен, модель отвечает, TLS к `alfagen.example.internal` проходит с CA bundle (D-111/D-113); три прогона дали валидный JSON | T-5/T-6/T-10 |
 | P-4 | Docker/Compose host и Docker socket для C app | resolved (D-109): canonical builds + socket probe, `DOCKER_GID=0`; образ `reviewer-b:2.4.2` пересобран (D-117) | T-2/T-5/T-10 |
 | P-5 | Реальный non-draft same-repo PR | resolved (D-110): PR #1 `live-review-probe` → `main`; live-прогон выполнен четырежды (D-114/D-119/D-127); PR оставлен стендом (D-126) | T-10 live; W1 exit |
 | P-6 | Сеть C→GitHub, B→Alfagen | **verified live**: polling/GET PR → 200, публикация review → 200, B → Alfagen → JSON | T-3/T-5/T-6 |

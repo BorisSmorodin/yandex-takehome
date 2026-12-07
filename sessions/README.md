@@ -12,14 +12,15 @@
 | Что | Заменено на | Вхождений |
 |---|---|---|
 | Рабочий ключ провайдера (значение `PROVIDER_API_KEY`) | `<PROVIDER_API_KEY>` | 5 |
-| Внутренний host провайдера `alfagen.moscow.alfaintra.net` | `alfagen.example.internal` | 54 |
+| Внутренний host провайдера | `alfagen.example.internal` | 54 |
 | Внутренний Confluence host | `confluence.example.internal` | 2 |
 | Внутренний Jira host | `jira.example.internal` | 2 |
 | Внутренний git host | `git.example.internal` | 10 |
-| Внутренние registry hosts (`*.binary.*alfaintra.net`, `*.binary.alfabank.ru`) | `registry.example.internal` | 7 |
+| Внутренние registry hosts | `registry.example.internal` | 7 |
 | Внутренний job-портал | `job.example.internal` | 1 |
 | Внутренний IP провайдера | `<internal-ip>` | 7 |
 | Корпоративные и личные email-адреса | `<redacted-email>` | 16 |
+| Упоминания внутренней сети без домена | `the internal network` | 4 |
 
 ## Что не замаскировано и почему
 
@@ -43,7 +44,7 @@
 - `sk-` ключи, `AKIA` AWS-ключи;
 - `-----BEGIN ... PRIVATE KEY-----`;
 - `AUTHORIZATION: basic ...`, `Bearer ...`;
-- корпоративные домены `*.alfaintra.net`, `*.alfabank.ru`;
+- корпоративные домены и поддомены внутренней инфраструктуры;
 - корпоративные и личные email-адреса;
 - префикс рабочего ключа провайдера.
 

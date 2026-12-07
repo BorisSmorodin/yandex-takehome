@@ -657,7 +657,7 @@ Runner — `app.runner.OpenCodeRunner`, подключённый к worker-у ч
 
 ## TLS и внутренний CA (D-111)
 
-Провайдер `alfagen.moscow.alfaintra.net` использует внутренний CA Alfa-Bank.
+Провайдер `alfagen.example.internal` использует внутренний CA Alfa-Bank.
 B-образ Alpine содержит только публичные root CA, поэтому без дополнительного
 PEM TLS-проверка падает с `certificate verify failed`.
 
