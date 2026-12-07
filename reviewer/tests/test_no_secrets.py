@@ -16,7 +16,20 @@ SECRET_ENV_NAMES = {
     "DATABASE_URL",
     "PROVIDER_API_KEY",
 }
-EXCLUDED_DIRS = {".venv", "__pycache__", ".mypy_cache", ".pytest_cache", ".ruff_cache"}
+EXCLUDED_DIRS = {
+    ".venv",
+    "__pycache__",
+    ".mypy_cache",
+    ".pytest_cache",
+    ".ruff_cache",
+    # Runtime checkout/artifact trees (RUN_ROOT). They contain copies of the
+    # target repository, including this project's own docs with regex markers
+    # like ``ghp_`` used by the secret scanner itself, so scanning them is both
+    # meaningless and flaky: the tree exists only while a run is in flight.
+    "runs",
+    "artifacts",
+    "dry-run-artifacts",
+}
 TEXT_SUFFIXES = {
     ".py",
     ".toml",

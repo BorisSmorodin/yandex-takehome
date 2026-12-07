@@ -2,7 +2,7 @@ schema: v1
 project: yandex-takehome
 phase: implement
 status: in_progress
-step: W2_done
+step: W3_done
 updated_at: "2026-12-07"
 approvals:
   prepare:
@@ -335,7 +335,11 @@ open_questions:
     answer: W2 закрыт (D-159), закоммичен (`6bc5c22`). 1311 тестов.
   - id: Q-61
     question: W3 приёмка — карта AC/FR, фиксы AC-12/AC-2/AC-10/AC-21, провайдер-абстракция, откат egress, live E2E.
-    status: in_progress
+    status: closed
     phase: implement
-    answer: Карта покрытия построена (D-160). AC-12/AC-2/AC-10/AC-21 исправлены. Провайдер-абстракция и откат egress закрыты (D-169, 1344 теста). Остался live-прогон на PR #2 и итоговый отчёт T-19.
-next: T-19_live
+    answer: W3 принят (D-171/D-172). Live: PR #2 → review 6218780908, 8 inline, AC-16 подтверждён. AC 24 covered + 1 partial, FR 20 covered + 1 partial + 1 deferred, gap 0. 1344 теста. PR #2 закрыт, ветка удалена, стек остановлен.
+  - id: Q-62
+    question: Deferred после приёмки — FR-22 (5 живых PR), B-W2-10 (тест параллельности), ротация GITHUB_PAT.
+    status: open
+    phase: implement
+next: deferred_backlog

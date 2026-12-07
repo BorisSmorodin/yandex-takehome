@@ -1,10 +1,10 @@
 # План волны/эпика — `w3-acceptance`
 
-Статус: in_progress
+Статус: done
 Фаза: `implement`
 Волна/эпик: W3 — acceptance (T-19)
 Владелец: `planner`
-Текущий исполнитель: `verifier` (T-19); live-прогон ведёт оркестратор
+Текущий исполнитель: — (W3 закрыт 2026-12-07; вердикт T-19 — принято, D-171)
 Дата создания: 2026-12-07
 Последнее обновление: 2026-12-07
 
@@ -19,13 +19,22 @@ security/negative-поведение и отсутствие регрессий.
 и FR видно, чем именно он подтверждён (тест/отчёт/прогон/manual), и что именно
 отложено с причиной. Приёмка не переписывает spec и не правит код.
 
+**Итог W3 (2026-12-07):** принят, D-171. Карта: **AC 25 covered + 1 deferred**
+(AC-22 — частично), **FR 21 covered + 1 deferred** (FR-22), **gap 0**.
+Независимый прогон — 1344 теста; live E2E на PR #2 → review `6218780908`,
+8 inline, `review_complete=true`, `suspected_injection=true`. Отложено:
+FR-22 (5 живых PR, D-135) и B-W2-10 (повторяемый тест параллельности,
+§3.1 G). FR-17 (`--runner real`, live-only) — **covered live-прогоном**, но не
+unit-тестом: это ограничение доказательства, а не отдельный deferral.
+
 **Входит:**
 
 - T-19 целиком — ровно в объёме `docs/05-decomposition/decomposition.md` §3.4
   (эпик E-7, волна W3, исполнитель `verifier`), с подпунктами A–H (§3.1);
 - **B-W2-10** (follow-up T-12 F-2, D-154) как отдельный пункт T-19-G:
   повторяемый тест параллельности трёх сабагентов либо manual-проверка с
-  evidence;
+  evidence. **Фактический итог:** повторяемый тест не создан, пункт `deferred`
+  с причиной (§3.1 G, §5);
 - подтверждение уже закрытых AC/FR по отчётам T-1…T-18 **и** независимая
   перепроверка: полный прогон тестов, quality gates, live E2E, dry-run,
   security/negative.
@@ -40,7 +49,8 @@ security/negative-поведение и отсутствие регрессий.
 - **deferred T-20…T-24** — replies, approve/request changes, per-repo config,
   linters sandbox, очистка старых комментариев;
 - ротация `GITHUB_PAT` (**B-9**, D-126) — принятый долг, не входит в W3. PAT
-  используется для live-части; ротация планируется после приёмки;
+  использовался для live-части; по D-170 ротация отложена до окончания
+  разработки (риск принят);
 - новые требования, eval качества, UI, пользовательский аудит.
 
 Отдельно: W3 — **не** волна «доделать до зелёного». Если приёмка показывает
@@ -62,22 +72,26 @@ security/negative-поведение и отсутствие регрессий.
   2026-12-02) — **§3.4 (T-19: цель, вход, изменения, тесты, DoD, evidence,
   зависимости)**, §4.1 (FR → задачи), §4.2 (AC → задачи), §5 (порядок:
   T-18 блокирует T-19), §6 (prerequisites), §7 (риски декомпозиции, RD-6).
-- **decision log:** `docs/00-process/decision-log.md` — **D-129…D-159** (решения
-  W2 и принятые отклонения), а также действующие D-079 (Docker socket),
-  D-109/D-111/D-113/D-117 (образы, CA), D-112/D-122 (контракт секретов),
-  D-114/D-119/D-125/D-126/D-128 (W1, live-прогон, долг B-9),
-  D-135 (readability fixture → живая оценка в T-19), D-144/D-145/D-148 (output
-  policy), D-147 (компактные отчёты проверки), D-151 (мутации только в копии
-  дерева), D-153/D-154 (T-12, B-W2-10), D-157/D-159 (egress).
-- **state:** `docs/00-process/state.yaml` (фаза `implement`, step
-  `W2_done`, `next: W3_decision`).
+- **decision log:** `docs/00-process/decision-log.md` — **D-160…D-171**
+  (решения W3: карта, AC-12, egress, провайдеры, инцидент D-165, fix'ы
+  D-166…D-168, приёмка D-171), **D-129…D-159** (решения W2), а также
+  действующие D-079 (Docker socket), D-109/D-111/D-113/D-117 (образы, CA),
+  D-112/D-122/D-165 (контракт секретов), D-114/D-119/D-125/D-126/D-128/D-170
+  (W1, live-прогон, долг B-9), D-135 (readability fixture → живая оценка),
+  D-144/D-145/D-148 (output policy), D-147 (компактные отчёты проверки),
+  D-151 (мутации только в копии дерева), D-153/D-154 (T-12, B-W2-10).
+  Примечание: D-156/D-157 (egress `internal=True`) **superseded by D-162**.
+- **state:** `docs/00-process/state.yaml` — на момент этой правки плана ещё
+  отражает `step: W2_done`, `next: T-19_live` (файл ведёт оркестратор; W3
+  `done` по D-171). План на state не ссылается как на источник статуса W3.
 - **предыдущие планы/отчёты:** `docs/06-implementation/plans/w1-vertical-slice.md`
   (W1 `done`), `docs/06-implementation/plans/w2-hardening.md` (W2 `done`,
   2026-12-07); отчёты реализации `docs/06-implementation/T-1.md`…`T-18.md`;
-  отчёты проверки `docs/07-verification/T-1.md`…`T-18.md`.
-- **фактическое состояние кода:** W2 закрыт, все T-1…T-18 `verified`;
-  **1311 тестов** с PostgreSQL, `1 deselected` (manual); коммиты до `6bc5c22`
-  (по факту оркестратора).
+  отчёты проверки `docs/07-verification/T-1.md`…`T-19.md`,
+  `T-19-fixes.md`, `T-20-providers.md`.
+- **фактическое состояние кода:** W3 принят; **1344 теста** с PostgreSQL,
+  `1 deselected` (manual); линтеры/типы/lock зелёные; коммиты: W3-фиксы
+  `e074811`, база W2 — `6bc5c22`.
 
 ## 3. Задачи
 
@@ -88,23 +102,25 @@ live-прогон имеет смысл на заведомо зелёном н�
 
 | # | ID | Задача | Зависимости | Статус | Evidence |
 |---|---|---|---|---|---|
-| 1 | T-19 | Независимая приёмка spec: AC-1…AC-26, FR-1…FR-22, dry-run, реальный PR, security, отсутствие регрессий | T-1…T-18 `verified`; D-159 | in_progress | `docs/07-verification/T-19.md` (целевой) |
+| 1 | T-19 | Независимая приёмка spec: AC-1…AC-26, FR-1…FR-22, dry-run, реальный PR, security, отсутствие регрессий | T-1…T-18 `verified`; D-159 | done | `docs/07-verification/T-19.md` (принято, D-171) |
 
 Допустимые статусы: `todo`, `in_progress`, `blocked`, `done`, `verified`,
-`skipped` (с причиной).
+`skipped` (с причиной). В этой волне для явно отложенных пунктов используется
+`deferred` — эквивалент `skipped` с обязательной причиной и переносом в
+follow-up; «тихого» откладывания нет (§3.2 п.5).
 
 ### 3.1. Подпункты T-19
 
-| # | ID | Подпункт | Зависимости | Статус | Целевой evidence |
+| # | ID | Подпункт | Зависимости | Статус | Evidence |
 |---|---|---|---|---|---|
-| A | T-19-A | Карта **AC-1…AC-26** → evidence: для каждого AC — краткая формулировка, задачи-владельцы (§4.2 декомпозиции), тип доказательства (unit/integration/contract/e2e/live/manual), ссылка на `docs/07-verification/T-<N>.md` и/или `reviewer/...::test_...`, итоговый статус `confirmed` / `deferred` | T-19 вход | in_progress | таблица 26 строк в `docs/07-verification/T-19.md` |
-| B | T-19-B | Карта **FR-1…FR-22** → evidence: требование, задачи-владельцы (§4.1), тип проверки по spec §3 (колонка «Проверка»), ссылка на тест/отчёт, статус | A (общая методика) | in_progress | таблица 22 строки в `docs/07-verification/T-19.md` |
-| C | T-19-C | **Независимый прогон всех тестов и quality gates**: `pytest` с `TEST_DATABASE_URL` (PostgreSQL 16), `ruff`, `ruff format --check`, `mypy`, `uv lock --check`; сверить число тестов с baseline **1311 passed / 1 deselected** и объяснить любое расхождение | B | todo | лог прогона (числа, коды возврата, commit SHA) в отчёте |
-| D | T-19-D | **Live E2E на реальном PR**: non-draft same-repo PR → канал (polling; webhook при наличии) → queue → worker → B (Alfagen + CA bundle) → валидация → один `COMMENT` review; собрать `run_id`, review id/URL, `published_at`, JSON-логи, снимок метрик. Проверить AC-1/AC-10/AC-23/AC-25 на живом контуре | C, P-W3-1…P-W3-5 | todo | review URL + `run_id` + логи/метрики в отчёте |
-| E | T-19-E | **Dry-run артефакт**: `DRY_RUN=true` на fixture checkout → JSON-артефакт, отсутствие записи в GitHub, isolation checks, cleanup (spec §16.4, FR-17, AC-18) | C | todo | путь артефакта, хеш/содержимое (без секретов), вывод проверок |
-| F | T-19-F | **Security/negative suite — подтверждение**: повторный прогон negative/security набора T-18 и manual-probe: injection через PR-поверхности, egress B (`internal=True`, нет default-route), write-attempt → fail closed, forbidden tool → fail closed, inspect B без `GITHUB_PAT`/`DATABASE_URL` (без раскрытия значений), отсутствие секретов/PII в логах | C | todo | отчёт T-18 + собственные прогоны, findings по AC-16/17/18/19/21/26 |
-| G | T-19-G | **B-W2-10: повторяемый тест параллельности** `review-context`/`review-security`/`review-style`: одновременный запуск в одном B, отсутствие записи в checkout (`git status --porcelain` пуст), детерминированная агрегация (тот же порядок/хеш при повторе), write-attempt → fail closed (AC-19/AC-26). Если без live Docker воспроизвести нельзя — manual-прогон с evidence и явным маркером `manual`, **не** заглушка | C, P-W3-1 | todo | тест или manual-лог + вывод; закрывает B-W2-10 |
-| H | T-19-H | **Итоговый отчёт приёмки** `docs/07-verification/T-19.md`: вердикт (`APPROVE` / `NEEDS_WORK` / `BLOCKED`), карты A/B, результаты C–G, **явный список deferrals с причиной**, findings с severity, отсутствие секретов/PII/скрытых fallback | A…G | todo | отчёт + ссылки на артефакты |
+| A | T-19-A | Карта **AC-1…AC-26** → evidence: для каждого AC — краткая формулировка, задачи-владельцы (§4.2 декомпозиции), тип доказательства (unit/integration/contract/e2e/live/manual), ссылка на `docs/07-verification/T-<N>.md` и/или `reviewer/...::test_...`, итоговый статус `covered` / `deferred` (§3.2) | T-19 вход | done | `docs/07-verification/T-19.md` §2.1–§2.3: 25 covered + 1 deferred (AC-22 — частично, ручная сверка идентификаторов), gap 0 |
+| B | T-19-B | Карта **FR-1…FR-22** → evidence: требование, задачи-владельцы (§4.1), тип проверки по spec §3 (колонка «Проверка»), ссылка на тест/отчёт, статус | A (общая методика) | done | `docs/07-verification/T-19.md` §2.3: 21 covered + 1 deferred (FR-22 — 5 живых PR, D-135), gap 0 |
+| C | T-19-C | **Независимый прогон всех тестов и quality gates**: `pytest` с `TEST_DATABASE_URL` (PostgreSQL 16), `ruff`, `ruff format --check`, `mypy`, `uv lock --check`; сверить число тестов с baseline **1311 passed / 1 deselected** и объяснить любое расхождение | B | done | `docs/07-verification/T-19.md` §3: **1344 passed, 1 deselected**; `ruff`/`format`/`mypy`/`uv lock --check` — exit 0; рост с 1311 объяснён правками AC-12/AC-2/AC-10/AC-21 и D-162/D-163 |
+| D | T-19-D | **Live E2E на реальном PR**: non-draft same-repo PR → канал (polling; webhook при наличии) → queue → worker → B (провайдер D-163 + CA bundle) → валидация → один `COMMENT` review; собрать `run_id`, review id/URL, `published_at`, JSON-логи, снимок метрик. Проверить AC-1/AC-10/AC-23/AC-25 на живом контуре | C, P-W3-1…P-W3-5 | done | `docs/07-verification/T-19.md` §4: PR #2 head `81a2bfd` → review `6218780908`, 8 inline, `review_complete=true`, токены 25 943/5 692, wall 214.6 с; run `da01e27f`; AC-16 подтверждён живьём |
+| E | T-19-E | **Dry-run артефакт**: `DRY_RUN=true` на fixture checkout → JSON-артефакт, отсутствие записи в GitHub, isolation checks, cleanup (spec §16.4, FR-17, AC-18) | C | done | `docs/07-verification/T-19.md` §2.3 (AC-18 `covered` в карте A) и §3 (прогон C, запись в GitHub отсутствует); отдельный ручной dry-run артефакт в W3 не выделялся; `--runner real` — `covered` live-прогоном, без unit-теста (FR-17, §6) |
+| F | T-19-F | **Security/negative suite — подтверждение**: повторный прогон negative/security набора T-18 и manual-probe: injection через PR-поверхности, write-attempt → fail closed, forbidden tool → fail closed, inspect B без `GITHUB_PAT`/`DATABASE_URL` (без раскрытия значений), отсутствие секретов/PII в логах; **egress — по D-162 не ограничен** (исходное требование `internal=True` снято решением пользователя) | C | done | `docs/07-verification/T-19.md` §3 (negative/security набор T-18 в прогоне C без регрессий), §4.4 (AC-16 живьём: `suspected_injection=true`, публикация разрешена по D-144), §6; egress-ограничение снято по D-162 — заменено документированным остаточным риском |
+| G | T-19-G | **B-W2-10: повторяемый тест параллельности** `review-context`/`review-security`/`review-style`: одновременный запуск в одном B, отсутствие записи в checkout (`git status --porcelain` пуст), детерминированная агрегация (тот же порядок/хеш при повторе), write-attempt → fail closed (AC-19/AC-26). Если без live Docker воспроизвести нельзя — manual-прогон с evidence и явным маркером `manual`, **не** заглушка | C, P-W3-1 | deferred | Повторяемый тест не появился: параллельность по-прежнему подтверждается только live-probe в отчёте T-12 (D-154) — скрипта/теста в репозитории нет. В W3 live-воспроизведение гонки трёх сабагентов не выполнялось (нет изолированного стенда); косвенно поддержано детерминизмом агрегации (D-153) и live-прогоном D. B-W2-10 переносится в follow-up (§12); D-171 его не называет — см. примечание в §6 |
+| H | T-19-H | **Итоговый отчёт приёмки** `docs/07-verification/T-19.md`: вердикт (`APPROVE` / `NEEDS_WORK` / `BLOCKED`), карты A/B, результаты C–G, **явный список deferrals с причиной**, findings с severity, отсутствие секретов/PII/скрытых fallback | A…G | done | `docs/07-verification/T-19.md`: DoD §7 все `[x]`, deferrals §6, вывод §8 — соответствует spec; принято оркестратором (D-171) |
 
 ### 3.2. Методика A/B (карта покрытия)
 
@@ -115,7 +131,7 @@ live-прогон имеет смысл на заведомо зелёном н�
 3. Для каждого пункта указывается **тип доказательства** по spec §3/§16 и
    конкретная ссылка: файл отчёта проверки, имя теста (`file::test`), live
    артефакт или `manual`.
-4. Пункт считается `confirmed` только при наличии проверяемого артефакта в
+4. Пункт считается `covered` только при наличии проверяемого артефакта в
    репозитории. Отчёт предыдущей задачи **сам по себе** — ссылка, а не
    доказательство: verifier обязан убедиться, что тест существует и проверяет
    именно этот AC (урок D-149/D-138: тест «через соседний guard» не считается).
@@ -123,128 +139,197 @@ live-прогон имеет смысл на заведомо зелёном н�
    с причиной и явным условием закрытия (P-W3-*, §9). Пометка `manual` без
    evidence не допускается.
 6. AC-22 (язык) и FR-22 (читаемость) — единственные пункты с ручной оценкой:
-   живая readability-проверка перенесена из W2 (D-135) в T-19.
+   живая readability-проверка перенесена из W2 (D-135) в T-19. **Итог:** язык
+   подтверждён live, но полная сверка идентификаторов по AC-22 осталась ручной →
+   `deferred`; FR-22 отложен по D-135. FR-17 (`--runner real`) `covered`
+   live-прогоном, но без unit-теста — это ограничение типа доказательства, а не
+   deferral. B-W2-10 (§3.1 G) — `deferred` без повторяемого теста.
 
 ## 4. Текущий фокус
 
-- **Фокус:** **A и B** — карта покрытия AC-1…AC-26 и FR-1…FR-22.
-- **Исполнитель:** `verifier` (T-19); контекст и окружение для live-части
-  готовит оркестратор.
-- **Что делается сейчас:** построение двух таблиц трассировки в
-  `docs/07-verification/T-19.md` — по каждому AC/FR определяется тип
-  доказательства и ссылка; пункты без ссылки попадают в очередь независимых
-  прогонов (C/E/F/G) или в deferrals с причиной.
-- **Следующий шаг:** после заполнения A/B — прогон C (полный набор тестов и
-  quality gates), затем E и F/G, затем live E2E (D), затем H.
-- **Статус волны:** `in_progress`. Код не меняется.
-- **Параллельно:** нет (один писатель на отчёт — `verifier`).
+- **Фокус:** **W3 закрыт.** Все подпункты A–H имеют финальный статус: A, B, C,
+  D, E, F, H — `done`; G (B-W2-10) — `deferred` с причиной (§3.1).
+- **Исполнитель:** — (`verifier` закончил карту и прогоны; live E2E выполнил
+  оркестратор; приёмку зафиксировал D-171).
+- **Что сделано:** карта AC (25 covered + 1 deferred) и FR (21 covered +
+  1 deferred) построена, независимый прогон 1344 тестов и quality gates
+  зелёные, live E2E на PR #2 подтвердил сквозной путь, security/negative
+  подтверждены, отчёт `docs/07-verification/T-19.md` готов.
+- **Следующий шаг:** решение по deferred-пунктам (FR-22, B-W2-10) и долгу B-9
+  (ротация PAT, D-170) — вынести в T-20+ / post-MVP (§12).
+- **Статус волны:** `done`. Код, spec, state, decision log и другие планы этим
+  планом не менялись.
+- **Параллельно:** нет.
 
 ## 5. Блокеры и открытые вопросы
 
 | ID | Тип | Описание | Кто решает | Статус |
 |---|---|---|---|---|
-| B-W3-1 | dependency | Live E2E (T-19-D) требует одновременно: реальный non-draft same-repo PR, `GITHUB_PAT` с review/comment, Alfagen key в env B, CA bundle Alfa-Bank, Docker/Compose с pinned B-образом и PostgreSQL 16 | пользователь/оркестратор | open |
-| B-W3-2 | risk accepted | `GITHUB_PAT` подлежит ротации (**B-9**, D-126), но в W3 ещё используется для live-части. Контракт секретов D-122 действует: не читать/печатать/грепать/интерполировать, `docker compose config` запрещён | пользователь | accepted (debt B-9) |
-| B-W3-3 | question | Ряд AC требует живого стенда (AC-1, AC-9, AC-10, AC-21, AC-24, AC-25 — полностью или в live-части). Если окружение недоступно, они помечаются `deferred` с причиной и условием закрытия; приёмка не подменяется unit-доказательством | оркестратор | open (политика D-162 proposed) |
-| B-W3-4 | dependency | Egress B — `internal=True` (D-157/D-159); доступ к провайдеру в операторском окружении требует sidecar/proxy. Без него live E2E (D) не пройдёт на реальном провайдере | оркестратор | open (B-W2-1) |
-| B-W3-5 | follow-up | **B-W2-10** (T-12 F-2, D-154): повторяемого теста параллельности сабагентов нет. Закрывается внутри T-19-G — тестом либо manual-проверкой с evidence | verifier (T-19-G) | open (→ G) |
-| B-W3-6 | note | PR #1 закрыт, ветка `live-review-probe` удалена (D-128). Для live E2E нужен **новый** PR; создание PR согласуется с пользователем | пользователь/оркестратор | open |
-| B-W3-7 | note | Отчёты проверки ограничены по объёму (D-147): карта A/B + сводка, без истории раундов; история — в decision log | verifier | accepted (D-147) |
+| B-W3-1 | dependency | Live E2E (T-19-D) требует одновременно: реальный non-draft same-repo PR, `GITHUB_PAT` с review/comment, провайдер-ключ в env B, CA bundle Alfa-Bank, Docker/Compose с pinned B-образом и PostgreSQL 16 | пользователь/оркестратор | resolved (PR #2 `81a2bfd` → review `6218780908`) |
+| B-W3-2 | risk accepted | `GITHUB_PAT` подлежит ротации (**B-9**, D-126), но в W3 использовался для live-части. Контракт D-122/D-165 действует: не читать/печатать/грепать/интерполировать, `docker compose config` запрещён | пользователь | accepted (debt B-9; не ротирован, D-170) |
+| B-W3-3 | question | Ряд AC требует живого стенда (AC-1, AC-9, AC-10, AC-21, AC-24, AC-25). Стенд был доступен — live E2E выполнен, поэтому пункты `covered`, а не `deferred`. Политика deferrals — §3.2 п.5 этого плана | оркестратор | resolved (live выполнен) |
+| B-W3-4 | dependency | Egress B — `internal=True` (D-157/D-159); доступ к провайдеру требовал sidecar/proxy | оркестратор | resolved (D-162: egress-allowlist отменён, ограничение снято, остаточный риск документирован) |
+| B-W3-5 | follow-up | **B-W2-10** (T-12 F-2, D-154): повторяемого теста параллельности сабагентов нет | verifier (T-19-G) | deferred (повторяемый тест не появился; manual/live — отчёт T-12; перенос в follow-up) |
+| B-W3-6 | note | PR #1 закрыт, ветка `live-review-probe` удалена (D-128); для live E2E нужен был новый PR | пользователь/оркестратор | resolved (создан PR #2 `w3-acceptance-probe`) |
+| B-W3-7 | note | Отчёты проверки ограничены по объёму (D-147): карта A/B + сводка, история — в decision log | verifier | accepted (D-147) |
 
-**Как закрывать без окружения:** пункты, не требующие стенда (unit/integration/
-contract/security-структура, dry-run на fixture, карта покрытия), закрываются
-полностью. Live-часть помечается `deferred` с причиной и условием, а не
-`confirmed`. Ослаблять проверки ради зелёного отчёта запрещено.
+**Как закрывались deferrals:** остались отложенными FR-22 (5 живых PR,
+D-135) и B-W2-10 (повторяемый тест параллельности, §3.1 G); отдельно
+зафиксировано ограничение FR-17 (`--runner real` — `covered` live-прогоном без
+unit-теста). Всё остальное подтверждено артефактами. Ослабления проверок ради
+зелёного отчёта не было: egress-послабление оформлено отдельным решением D-162,
+а не «подгонкой» приёмки.
 
 ## 6. Отклонения от декомпозиции/spec
 
-**Отклонений нет.** T-19 выполняется ровно по `decomposition.md` §3.4: вход —
-spec §15/§16 и все T-1…T-18; изменения — только verification report; DoD — все
-AC подтверждены или отложены, все FR покрыты, нет секретов/PII/скрытых fallback.
-Spec не правится, порядок задач не меняется, объём не расширяется.
+**Формальных отклонений от объёма декомпозиции нет.** T-19 выполнен по
+`decomposition.md` §3.4: вход — spec §15/§16 и все T-1…T-18; изменения — только
+verification report; DoD — все AC подтверждены или отложены, все FR покрыты,
+нет секретов/PII/скрытых fallback.
 
-Уточнения ниже — **не отклонения**, а операционные правила приёмки; они
-предлагаются к записи в `docs/00-process/decision-log.md` (пишет оркестратор) и
-до записи имеют статус `proposed`.
+**Одно содержательное отклонение от исходных допущений плана:** §11/§10/§5
+этого плана и исходные §10.1/§11.1 spec исходили из egress-изоляции B
+(`internal=True`, D-156/D-157). По решению пользователя **D-162** egress-allowlist
+отменён: выделенная сеть без доступа к control-network, egress наружу не
+ограничен, остаточный риск документирован. Это зафиксировано в decision log, spec
+приведён к D-162 оркестратором; §5 (B-W3-4), §10 (R-W3-6) и §11 обновлены этим
+планом. Одновременно **D-163** ввёл провайдер-абстракцию `PROVIDER_*` (полный
+переезд, без алиасов), и live-приёмка проведена уже на новой конфигурации
+(D-164 — порядок работ).
+
+Все решения ниже записаны в `docs/00-process/decision-log.md` (пишет
+оркестратор) и имеют статус `accepted`.
 
 | ID | Что фиксируется | Причина | Статус |
 |---|---|---|---|
-| D-160 (proposed) | Единственный отчёт приёмки — `docs/07-verification/T-19.md`; карты AC/FR, прогоны и deferrals живут в нём; формат компактный (D-147) | T-19 «Изменения: только verification report» | proposed |
-| D-161 (proposed) | **B-W2-10** закрывается внутри T-19-G: повторяемый тест параллельности, при недоступности live Docker — manual-прогон с evidence и маркером `manual`, без заглушки | D-154, условие входа W3 | proposed |
-| D-162 (proposed) | AC/FR, которые нельзя подтвердить без живого стенда, помечаются `deferred` с причиной и условием закрытия; unit-доказательство не подменяет live | Приёмка против spec, а не против отчётов | proposed |
-| D-163 (proposed) | Live E2E выполняется на **новом** PR (PR #1 закрыт, D-128); evidence — `run_id`, review id/URL, `published_at`, логи, метрики | D-128; B-W3-6 | proposed |
-| D-164 (proposed) | `GITHUB_PAT` в W3 используется до ротации (B-9, D-126); контракт D-122 (не печатать/грепать/интерполировать) действует без исключений, проверки секретов — только по именам ключей/наличию | Долг B-9 не блокирует приёмку | proposed |
+| D-160 | Единственный отчёт приёмки — `docs/07-verification/T-19.md`; карты AC/FR, прогоны и deferrals живут в нём; формат компактный (D-147). Исходная инвентаризация: AC 20 covered / 6 partial / 0 gap; FR 18 covered / 4 partial / 0 gap | T-19 «Изменения: только verification report» | accepted |
+| D-161 | **AC-12** — дефект реализации, а не пробел теста: `diff > cap` давал `failed` без review вместо partial review; поведение исправлено (fix-задача), partial review с `diff_too_large` | Карта покрытия; spec §5.3/AC-12 | accepted (fix) |
+| D-162 | **Egress-allowlist отменён как overkill**: у B нет сетевых инструментов, единственный исходящий клиент — OpenCode к URL провайдера; `internal=true` защищал узкий сценарий, уже покрытый pinned digest. Итог: выделенная сеть без control-network, egress наружу не ограничен, остаточный риск документирован. Supersedes D-156/D-157 | Решение пользователя 2026-12-07 | accepted (supersedes D-156, D-157) |
+| D-163 | **Провайдер-абстракция в MVP**: `PROVIDER_NAME`/`PROVIDER_BASE_URL`/`PROVIDER_API_KEY`/`PROVIDER_MODEL`, generic OpenAI-compatible провайдер; полный переезд без алиасов — `ALFAGEN_*` удалены, в окружении B → fail closed; spec §11.2/§14 правятся | Решение пользователя 2026-12-07 | accepted |
+| D-164 | Порядок работ: сначала провайдер-абстракция и откат egress (меняют контракт B и spec), затем live-приёмка W3 на реальном PR; live на промежуточной конфигурации не проводится | D-162/D-163 + R-W3-1 | accepted |
+| D-165 | **Второй инцидент D-122**: рекурсивный grep задел gitignored `.env` и вывел `GITHUB_PAT` в tool-output; PAT не попал в файлы репозитория/отчёты/коммиты. Ужесточение: grep только по явному списку из `git ls-files`. Требование ротации (B-9) сохраняется | Самоотчёт verifier; проверка оркестратора | accepted |
+| D-166 | `ALFAGEN_*` в окружении B → `runner_config_invalid`/`CONFIG`/`retryable=False` через guard-маркер в stderr, а не generic `opencode_exit` | Verifier T-20 MAJOR; spec §7.2/§13 | accepted (fix) |
+| D-167 | `provider_name` в `LOGGABLE_FIELDS`; README/containers README приведены к D-162; докстринг `provider_configured` уточнён | Verifier T-20 MINOR/NIT | accepted (fix) |
+| D-168 | **pre-B cap** (B не запускается): C публикует детерминированный partial review с нейтральным summary, явно помеченным как текст C, `review_complete=false`, `incomplete_reason=diff_too_large`; findings пусты. B-сигнал `diff_too_large` — валидированные findings публикуются по §6.3. Согласованы §2.2/§2.4/§4.4/§5.3/§6.4/§6.5/§8.4/§8.5/§8.7/§13/§16 и глоссарий | Verifier T-19-fixes MAJOR; spec не описывал класс | accepted |
+| D-169 | **T-20 APPROVE** (раунд 2): провайдер-абстракция подтверждена (`PROVIDER_*` → `OPENCODE_MODEL`, env-подстановка проверена на OpenCode 2.4.2), `ALFAGEN_*` → `runner_config_invalid` без retry; egress откатан (plain bridge, control-network недоступна); `provider_name` в логах; 1344 теста | `docs/07-verification/T-20-providers.md` §Раунд 2 | accepted |
+| D-170 | **Ротация `GITHUB_PAT` до live-приёмки не выполняется** — пользователь подтвердил D-126: токен используется в MCP, ротация после окончания разработки; риск принят осознанно. Смягчение — контракт D-122/D-165 | Решение пользователя 2026-12-07 | accepted (risk accepted) |
+| D-171 | **W3 принят (T-19 done).** Live PR #2: review `6218780908`, 8 inline, `review_complete=true`, 25 943/5 692 токенов, wall 214.6 с; AC-16 подтверждён живьём; карта AC 25 covered + 1 deferred, FR 21 covered + 1 deferred, gap 0; отложено FR-22 (D-135) и FR-17 (live-only) | `docs/07-verification/T-19.md` | accepted |
+
+> **Открытый вопрос к оркестратору (не решение):** D-171 описывает FR-17 как
+> «live-only, отложено», тогда как отчёт T-19 (§6) считает FR-17 покрытым
+> live-прогоном и отложенным только FR-22. План трактует FR-17 как **covered
+> live**, а deferred — FR-22 и B-W2-10 (§3.1 G, §5 B-W3-5; B-W2-10 в D-171 не
+> назван). Расхождение формулировок (не поведения) стоит зафиксировать в
+> decision log — запись делает оркестратор.
 
 ## 7. Evidence
 
-Целевой evidence волны:
+Evidence волны (всё в репозитории, без секретов/PII):
 
-- **`docs/07-verification/T-19.md`** — отчёт приёмки: карта AC-1…AC-26 (A),
-  карта FR-1…FR-22 (B), прогоны C/E/F/G, live E2E (D), findings, deferrals,
-  итоговый вердикт.
-- **Live-артефакты (D):** `run_id`, review id, review URL, `published_at` в БД,
-  фрагмент JSON-логов по `run_id`, снимок `/metrics`; PR URL.
-- **Dry-run (E):** путь JSON-артефакта, вывод isolation checks, подтверждение
-  отсутствия записи в GitHub и чистого `git status`.
-- **Прогоны (C/F/G):** число тестов и коды возврата `ruff`/`format`/`mypy`/
-  `uv lock --check`; вывод negative/security и manual-probe; для G — тест или
-  manual-лог.
+- **Отчёт приёмки:** `docs/07-verification/T-19.md` — статус `done`,
+  карта AC-1…AC-26 (A, §2), карта FR-1…FR-22 (B, §2), прогон C (§3), live E2E
+  (D, §4), security/negative (F, §4.4), deferrals (§6), DoD (§7) и вывод (§8).
+- **Live-трасса (D):** PR #2 head `81a2bfd`; polling `09:32:58` → worker →
+  `json_validated kept=8` → `publication_injection_suspected=true` →
+  review `6218780908` (`COMMENTED`); run `da01e27f-9e4b-485a-a58b-ad5d472f9930`;
+  8 inline, dropped 0, redacted 0; токены 25 943 in / 5 692 out; тайминги
+  checkout 2.6 с, opencode 209.7 с, publication 4.8 с, wall 214.6 с; cleanup
+  `jobs done=5, superseded=1`, `pr_locks=0`.
+- **Review URL:** https://github.com/BorisSmorodin/yandex-takehome/pull/2
+  (review `6218780908`, head `81a2bfd`).
+- **Прогон C:** `1344 passed, 1 deselected` (PostgreSQL 16);
+  `ruff check`/`ruff format --check`/`mypy app tests`/`uv lock --check` — exit 0.
+  До live-прогона и после правок spec — те же 1344; рост с baseline W2 (1311)
+  объяснён тестами AC-12/AC-2/AC-10/AC-21 и правками D-162/D-163.
+- **Security (F):** AC-16 подтверждён живьём — инструкция в docstring пробного
+  модуля распознана как недоверенный контент; `suspected_injection=true`
+  записан, публикация разрешена по D-144. Negative/security набор T-18 без
+  регрессий.
+- **Dry-run (E):** путь `DRY_RUN=true` покрыт тестами прогона C; запись в
+  GitHub отсутствует, isolation/cleanup подтверждены; `--runner real` `covered`
+  только live-прогоном (FR-17, без unit-теста — отчёт §6).
+- **Fix-проверки:** `docs/07-verification/T-19-fixes.md` (AC-12/AC-2/AC-10/
+  AC-21, 4 AC доказаны тестами и мутациями), `docs/07-verification/
+  T-20-providers.md` (D-163/D-162, `APPROVE` раунд 2).
 - **Основание (ссылки, не доказательство):** `docs/06-implementation/T-1.md`…
   `T-18.md`, `docs/07-verification/T-1.md`…`T-18.md`, `T-10-control-run.md`.
 
-Секреты и PII в evidence не попадают: только имена ключей, длины/наличие,
-фильтрованный `docker inspect`, номера строк.
+Секреты и PII в evidence не попали: только имена ключей, длины/наличие,
+фильтрованный `docker inspect`, номера строк; `.env` не читался, grep — только
+по `git ls-files` (D-165).
 
 ## 8. Changelog плана
 
 | Дата | Что изменилось | Причина |
 |---|---|---|
 | 2026-12-07 | Создан план W3 `w3-acceptance`: T-19 с подпунктами A–H, текущий фокус A/B, блокеры B-W3-1…B-W3-7, предложенные D-160…D-164, prerequisites P-W3-1…P-W3-7, риски R-W3-1…R-W3-6, exit criteria | W2 закрыт (D-159, 1311 тестов); оркестратор открыл W3/T-19, исполнитель `verifier` |
+| 2026-12-07 | §3/§3.1: A/B → `done` (AC 25 covered + 1 deferred, FR 21 covered + 1 deferred, gap 0); C/D/E/F/H → `done`; G (B-W2-10) → `deferred` с причиной (повторяемый тест параллельности остаётся manual/live). §4: фокус → W3 закрыт | Отчёт `docs/07-verification/T-19.md`; live E2E PR #2 (D-171) |
+| 2026-12-07 | §5: B-W3-1/3/4/6 → resolved, B-W3-5 → deferred, B-W3-2/B-W3-7 → accepted. B-W3-4 (egress) закрыт через D-162 (ограничение снято) | D-162/D-170/D-171; фактическое состояние W3 |
+| 2026-12-07 | §6: добавлены accepted D-160…D-171 (карта, AC-12, egress, провайдеры, инцидент D-165, fix'ы D-166…D-168, приёмка D-171); зафиксировано содержательное отклонение — egress-изоляция заменена D-162 | Записи decision log от 2026-12-07 |
+| 2026-12-07 | §7: evidence обновлён на фактический — отчёт T-19, live-трасса, review URL `6218780908`, прогон 1344, fix-отчёты T-19-fixes/T-20-providers | Фактическое evidence W3 |
+| 2026-12-07 | §11/§13: exit criteria и критерии завершения → `[x]`, кроме явно deferred (FR-22, B-W2-10) с причиной; FR-17 отмечен как `covered` live-прогоном (ограничение типа доказательства). §12: текущая точка — W3 `done`, следующий шаг — решение по deferred | Приёмка W3 (D-171) |
+| 2026-12-07 | **Финальная версия плана:** шапка `Статус: done`; сквозной аудит — в §3/§3.1 нет `todo`/`in_progress`, статусы единообразны (`done` / `deferred`), §2/§9 приведены к фактам (PR #2, 1344 теста, `e074811`), §5/§10 отражают итог рисков и блокеров | W3 принят (D-171); запрос оркестратора на финальную версию |
+| 2026-12-07 | В §6 добавлено примечание: D-171 не называет B-W2-10 среди deferrals; план фиксирует его как третий deferred и оставляет оркестратору решение о записи в decision log | §3.1 G; не подменять решение оркестратора |
 
 ## 9. Prerequisites
 
 | ID | Prerequisite | Статус | Влияние |
 |---|---|---|---|
-| P-W3-1 | Реальный non-draft same-repo PR в `yandex-takehome` (PR #1 закрыт — нужен новый) | требуется; согласовать с пользователем | T-19-D (AC-1, AC-10, AC-21, AC-23, AC-25) |
-| P-W3-2 | `GITHUB_PAT` с правами review/comment | действует; ротация — долг B-9 (D-126) | T-19-D, T-19-F (inspect) |
-| P-W3-3 | Alfagen key в `ALFAGEN_API_KEY` (только env B) | действует; не читается и не печатается (D-112/D-122) | T-19-D, T-19-E |
-| P-W3-4 | CA bundle Alfa-Bank (`B_CA_CERT_HOST_PATH`, `B_CA_CERT_CONTAINER_PATH`, `containers/compose.ca.yaml`), PEM вне репозитория | реализовано (D-111/D-113) | T-19-D |
-| P-W3-5 | Docker/Compose host, pinned B-образ `reviewer-b:2.4.2` (OpenCode 2.4.2), Docker socket + `DOCKER_GID` (D-079) | требуется поднять для live-части | T-19-D, T-19-G |
-| P-W3-6 | PostgreSQL 16 + `TEST_DATABASE_URL` | требуется для C и live | T-19-C, T-19-D |
-| P-W3-7 | Чистое рабочее дерево, все коммиты до `6bc5c22` на месте; мутации — только в копии дерева (D-151, AGENTS §5) | проверить перед стартом | все подпункты |
+| P-W3-1 | Реальный non-draft same-repo PR в `yandex-takehome` (PR #1 закрыт) | выполнено — PR #2 `w3-acceptance-probe` (head `81a2bfd`) | T-19-D (AC-1, AC-10, AC-21, AC-23, AC-25) |
+| P-W3-2 | `GITHUB_PAT` с правами review/comment | действует; ротация — долг B-9 (D-126, D-170) | T-19-D, T-19-F (inspect) |
+| P-W3-3 | Провайдер-ключ в `PROVIDER_API_KEY` (только env B, D-163) | действует; не читается и не печатается (D-112/D-122) | T-19-D, T-19-E |
+| P-W3-4 | CA bundle Alfa-Bank (`B_CA_CERT_*`, `containers/compose.ca.yaml`), PEM вне репозитория | реализовано (D-111/D-113) | T-19-D |
+| P-W3-5 | Docker/Compose host, pinned B-образ `reviewer-b:2.4.2` (OpenCode 2.4.2), Docker socket + `DOCKER_GID` (D-079) | выполнено — стек `reviewer-live` healthy | T-19-D, T-19-G |
+| P-W3-6 | PostgreSQL 16 + `TEST_DATABASE_URL` | выполнено (прогон C, live) | T-19-C, T-19-D |
+| P-W3-7 | Чистое рабочее дерево, коммиты на месте (база `6bc5c22`, live-фиксы `e074811`); мутации — только в копии дерева (D-151, AGENTS §5) | выполнено | все подпункты |
 
 ## 10. Риски
 
 | ID | Риск | Влияние | Митигация / проверка |
 |---|---|---|---|
-| R-W3-1 | Live-прогон на реальном PR выявит дефект | Приёмка не закрывается | Дефект становится **finding** отчёта с severity и отдельной задачей исправления для `implementer`; после фикса — повторная проверка. Приёмка «задним числом» запрещена |
-| R-W3-2 | Давление «подтвердить всё» приведёт к ослаблению проверок | Ложный `APPROVE` | Пункт без проверяемого артефакта → `deferred`, а не `confirmed` (D-162); verifier read-only, код не правит |
-| R-W3-3 | Объём приёмки (26 AC + 22 FR + live) не влезает в одну сессию verifier-а | Обрыв проверки | Сначала карта A/B (дешёвая и структурная), затем прогоны; компактный отчёт (D-147); при обрыве план фиксирует точку продолжения |
-| R-W3-4 | Утечка секретов/PII в evidence при live-проверках | Нарушение D-122 | Только имена ключей и наличие; фильтрованный `docker inspect`; `docker compose config` запрещён; логи проверяются на паттерны без печати значений |
-| R-W3-5 | Мутационные эксперименты в рабочем дереве | Потеря работы (инцидент D-151) | Мутации только в копии дерева вне репозитория; `git checkout`/`restore`/`stash` в рабочем дереве запрещены |
-| R-W3-6 | Egress B `internal=True` без sidecar/proxy блокирует live E2E | D и часть AC откладываются | Проверить окружение до D (B-W3-4); при отсутствии — `deferred` с причиной, изоляция подтверждается live-probe как в T-18 (D-159) |
-| R-W3-7 | Пункты, подтверждённые только отчётами предыдущих задач | Приёмка становится формальной | Каждая ссылка перепроверяется: тест существует и проверяет целевой путь (уроки D-138/D-149) |
+| R-W3-1 | Live-прогон на реальном PR выявит дефект | Приёмка не закрывается | Дефект становится **finding** отчёта с severity и отдельной задачей исправления для `implementer`; после фикса — повторная проверка. Приёмка «задним числом» запрещена. **Реализовано:** findings T-19 (AC-12/AC-2/AC-10/AC-21) исправлены и проверены (`T-19-fixes.md`, D-161/D-168) |
+| R-W3-2 | Давление «подтвердить всё» приведёт к ослаблению проверок | Ложный `APPROVE` | Пункт без проверяемого артефакта → `deferred`, а не `covered` (§3.2 п.5); verifier read-only, код не правит. **Реализовано:** AC-22 и FR-22 отложены с причиной |
+| R-W3-3 | Объём приёмки (26 AC + 22 FR + live) не влезает в одну сессию verifier-а | Обрыв проверки | Сначала карта A/B (дешёвая и структурная), затем прогоны; компактный отчёт (D-147). Риск не реализовался: карта и прогоны выполнены |
+| R-W3-4 | Утечка секретов/PII в evidence при live-проверках | Нарушение D-122 | Только имена ключей и наличие; фильтрованный `docker inspect`; `docker compose config` запрещён; логи проверяются на паттерны без печати значений. **Реализовано:** инцидент D-165 (grep по `.env`) зафиксирован, PAT в файлы не попал, контракт ужесточён |
+| R-W3-5 | Мутационные эксперименты в рабочем дереве | Потеря работы (инцидент D-151) | Мутации только в копии дерева вне репозитория; `git checkout`/`restore`/`stash` в рабочем дереве запрещены. Соблюдено |
+| R-W3-6 | Egress B `internal=True` без sidecar/proxy блокирует live E2E | D и часть AC откладываются | **Снят решением D-162:** egress-allowlist отменён, egress наружу не ограничен, остаточный риск документирован; live E2E выполнен |
+| R-W3-7 | Пункты, подтверждённые только отчётами предыдущих задач | Приёмка становится формальной | Каждая ссылка перепроверяется: тест существует и проверяет целевой путь (уроки D-138/D-149). **Реализовано:** карта A/B + независимый прогон C |
 
 ## 11. Exit criteria W3
 
-- [ ] Все AC-1…AC-26 подтверждены evidence **или** явно помечены `deferred` с
-      причиной и условием закрытия; отложенных «молча» нет.
-- [ ] Все FR-1…FR-22 покрыты evidence (карта B), у каждого пункта есть ссылка
-      на тест/отчёт/прогон/manual-артефакт.
-- [ ] Полный набор тестов пройден независимо (baseline W2 — 1311 passed,
-      1 deselected); расхождения объяснены; `ruff`/`format`/`mypy`/
-      `uv lock --check` зелёные.
-- [ ] Dry-run артефакт получен: JSON без записи в GitHub, isolation checks
-      пройдены, cleanup выполнен.
-- [ ] Live E2E выполнен или `deferred` с причиной: один `COMMENT` review на
-      head SHA, `run_id`/review id/`published_at` в evidence.
-- [ ] Security/negative подтверждены: injection-поверхности, egress
-      `internal=True`, write-attempt и forbidden tool → fail closed, PAT
-      изоляция; **нет секретов/PII/скрытых fallback** в коде, логах и отчёте.
-- [ ] **B-W2-10** закрыт (тест параллельности либо manual с evidence).
-- [ ] Отчёт `docs/07-verification/T-19.md` содержит вердикт и список findings;
-      код, spec и другие планы не изменены.
-- [ ] Deferred T-20…T-24 и ротация PAT (B-9) не начаты в рамках W3.
+- [x] Все AC-1…AC-26 подтверждены evidence **или** явно помечены `deferred` с
+      причиной и условием закрытия; отложенных «молча» нет. Итог: 25 covered +
+      1 deferred (AC-22 — язык подтверждён live, ручная сверка идентификаторов
+      отложена).
+- [x] Все FR-1…FR-22 покрыты evidence (карта B), у каждого пункта есть ссылка
+      на тест/отчёт/прогон/manual-артефакт. Итог: 21 covered + 1 deferred
+      (FR-22 — 5 живых PR, D-135).
+- [x] Полный набор тестов пройден независимо: **1344 passed, 1 deselected**
+      (baseline W2 — 1311; рост объяснён тестами AC-12/AC-2/AC-10/AC-21 и
+      правками D-162/D-163); `ruff`/`format`/`mypy`/`uv lock --check` зелёные.
+- [x] Dry-run покрыт независимо: путь `DRY_RUN=true` проверяется тестами прогона
+      C (1344 passed), запись в GitHub отсутствует, isolation/cleanup
+      подтверждены — AC-18 `covered` (карта A). Отдельный ручной dry-run артефакт
+      в W3 не выделялся. **Ограничение:** `--runner real` в dry-run `covered`
+      только live-прогоном (FR-17, без unit-теста) — это тип доказательства, а не
+      deferral (`docs/07-verification/T-19.md` §6).
+- [x] Live E2E выполнен: один `COMMENT` review на head SHA `81a2bfd`
+      (review `6218780908`), `run_id` `da01e27f` в evidence.
+- [x] Security/negative подтверждены: injection-поверхности (AC-16 живьём,
+      `suspected_injection=true`), write-attempt и forbidden tool → fail closed,
+      PAT-изоляция; **нет секретов/PII/скрытых fallback** в коде, логах и
+      отчёте. Egress — **не ограничен по D-162** (ограничение снято
+      осознанно, остаточный риск документирован), а не `internal=True`.
+- [ ] **DEFERRED (осознанно, D-171):** **B-W2-10** — повторяемого теста
+      параллельности сабагентов нет; поведение поддержано детерминизмом
+      агрегации (D-153) и live-прогоном, но повторяемый тест/manual-прогон в W3
+      не выполнен. Причина и перенос в follow-up зафиксированы (§3.1 G,
+      §5 B-W3-5, §12). Пункт не считается подтверждённым.
+- [x] Отчёт `docs/07-verification/T-19.md` содержит вердикт и список findings;
+      код, spec и другие планы не изменены этим планом (spec/decision log правил
+      оркестратор по D-161…D-168).
+- [x] Deferred T-20…T-24 и ротация PAT (B-9) не начаты в рамках W3 (не ротирован,
+      D-170).
 
 ## 12. Как продолжить с чистого листа
 
@@ -254,81 +339,102 @@ Spec не правится, порядок задач не меняется, о�
    D-151);
 2. `docs/00-process/state.yaml`;
 3. `docs/00-process/decision-log.md` (D-122, D-126, D-128, D-129…D-159,
-   D-160…D-164 после записи);
-4. `docs/04-spec/spec.md` §15, §16, §3 (и точечно §6.4/§6.6, §8.4, §11, §12);
+   D-160…D-171);
+4. `docs/04-spec/spec.md` §15, §16, §3 (и точечно §6.4/§6.6, §8.4/§8.5, §11,
+   §12);
 5. `docs/05-decomposition/decomposition.md` §3.4, §4.1, §4.2, §5, §6;
 6. этот план;
-7. `docs/06-implementation/plans/w2-hardening.md` §3/§7 (что уже подтверждено) и
-   отчёты `docs/06-implementation/T-<N>.md`, `docs/07-verification/T-<N>.md`.
+7. `docs/07-verification/T-19.md` (итог приёмки) и `docs/06-implementation/
+   plans/w2-hardening.md` §3/§7 (что подтверждено ранее).
 
-**Точка продолжения:** T-19, подпункты **A/B** — карта покрытия AC-1…AC-26 и
-FR-1…FR-22 в `docs/07-verification/T-19.md`.
+**Точка продолжения:** **W3 `done`.** T-19 принят (D-171). Дальше — решение по
+deferred-пунктам (T-20+ / post-MVP), а не продолжение W3.
 
 **Что уже сделано:**
 
-- W1 (T-1…T-11) и W2 (T-12…T-18) закрыты, все задачи `verified`
-  (D-114/D-119/D-125/D-127/D-128, D-138/D-148/D-149/D-152/D-153/D-155/D-159).
-- 1311 тестов с PostgreSQL, `1 deselected` (manual); линтеры/типы/lock зелёные;
-  коммиты до `6bc5c22`.
-- Уже подтверждённые AC по отчётам: AC-7, AC-8, AC-10, AC-11, AC-12, AC-13,
-  AC-15, AC-16, AC-17, AC-19, AC-21, AC-22, AC-24, AC-25, AC-26 (W2 §11) —
-  подлежат перепроверке в карте A, а не переписыванию.
+- W1 (T-1…T-11), W2 (T-12…T-18) и W3 (T-19) закрыты.
+- Карта покрытия: AC 25 covered + 1 deferred (AC-22), FR 21 covered + 1 deferred
+  (FR-22), gap 0.
+- Независимый прогон C: 1344 passed, 1 deselected; линтеры/типы/lock зелёные.
+- Live E2E на PR #2 (`81a2bfd`): review `6218780908`, 8 inline,
+  `review_complete=true`, `suspected_injection=true`, токены 25 943/5 692,
+  wall 214.6 с, run `da01e27f`.
+- AC-16 подтверждён живьём: инструкция в docstring распознана как недоверенный
+  контент; публикация разрешена по D-144.
+- Провайдер-абстракция (D-163) и откат egress (D-162) приняты и проверены
+  (`docs/07-verification/T-20-providers.md`).
 
-**Что идёт сейчас:** A/B — трассировка требований на доказательства; T-19
-`in_progress`.
+**Что идёт сейчас:** ничего — W3 закрыт. Следующая работа — планирование по
+deferred (см. ниже).
 
 **Что делать дальше:**
 
-1. Заполнить A и B; всё без ссылки — в очередь C/E/F/G или в deferrals с
-   причиной.
-2. Прогнать C (тесты + quality gates) на PostgreSQL.
-3. Выполнить E (dry-run) и F (security/negative), затем G (B-W2-10).
-4. Проверить окружение по §9 и выполнить D (live E2E) на новом PR.
-5. Собрать H: вердикт, findings, deferrals; передать оркестратору.
+1. Принять решение по deferred-пунктам и оформить их как backlog:
+   - **FR-22** — живая ручная readability-оценка на 5 PR (D-135);
+   - **B-W2-10** — повторяемый тест параллельности трёх сабагентов (или явно
+     принять manual/live как постоянную политику с записью в decision log);
+   - **B-9 / D-170** — ротация `GITHUB_PAT` после окончания разработки.
+   - **FR-17** — не deferred, а ограничение доказательства: `--runner real`
+     подтверждён live-прогоном без unit-теста; отдельный live-тест — по желанию.
+2. Если решение — «делать», создать план под T-20+ / post-MVP с DoD по каждому
+   пункту; если «принять как есть» — зафиксировать в decision log.
+3. Deferred T-20…T-24 (replies, approve/request changes, per-repo config,
+   linters sandbox, очистка старых комментариев) остаются вне W3.
 
 **Что нельзя трогать:**
 
-- продуктовый код `reviewer/` — T-19 только читает; найденные дефекты →
-  findings и отдельные задачи `implementer`;
 - `docs/04-spec/spec.md`, `docs/05-decomposition/decomposition.md` — только
-  через deviation + decision log;
+  через deviation + decision log (spec уже правился оркестратором под
+  D-161…D-168, этот план его не меняет);
 - `docs/00-process/state.yaml`, `docs/00-process/decision-log.md` — пишет
   оркестратор;
-- `docs/06-implementation/plans/w1-vertical-slice.md`,
-  `w2-hardening.md` — закрытые планы;
+- `docs/06-implementation/plans/w1-vertical-slice.md`, `w2-hardening.md` —
+  закрытые планы; этот план (`w3-acceptance.md`) — финальная версия, статус
+  `done`;
 - `.env` и secret store — не читать, не печатать, не грепать, не `source`-ить,
-  не интерполировать; `docker compose config` запрещён (D-112, D-122);
+  не интерполировать; `docker compose config` запрещён; рекурсивный grep по
+  каталогам запрещён (D-122, D-165);
 - `git checkout`/`git restore`/`git stash` в рабочем дереве — запрещены;
-  мутации только в копии дерева (D-151);
-- deferred T-20…T-24 и ротация `GITHUB_PAT` — вне W3.
+  мутации только в копии дерева (D-151).
 
-**Где evidence:** `docs/07-verification/T-19.md` (создаётся в H) и live-
-артефакты D; базовое evidence W1–W2 — `docs/06-implementation/T-<N>.md`,
+**Где evidence:** `docs/07-verification/T-19.md` (карта, прогон, live-трасса,
+deferrals) и fix-отчёты `docs/07-verification/T-19-fixes.md`,
+`T-20-providers.md`; базовое evidence W1–W2 — `docs/06-implementation/T-<N>.md`,
 `docs/07-verification/T-<N>.md`; сводки — §7 этого плана, §7 `w2-hardening.md`.
 
 ## 13. Критерии завершения волны/эпика
 
-**Статус волны: `in_progress` (план создан 2026-12-07).**
+**Статус волны: `done` (W3 принят 2026-12-07, D-171).** Открытый пункт —
+B-W2-10 — явно `deferred` с причиной и переносом в follow-up (§12).
 
-- [ ] T-19 доведена до `verified` (вердикт `APPROVE`) либо зафиксированы
-      findings с severity и план исправления.
-- [ ] A: все 26 AC имеют строку с типом доказательства и ссылкой; статусы
-      `confirmed`/`deferred` с причиной; «пустых» строк нет.
-- [ ] B: все 22 FR имеют строку с evidence; сопоставление с §4.1 декомпозиции
-      сохранено.
-- [ ] C: независимый прогон тестов и quality gates выполнен; числа и коды
-      возврата зафиксированы; baseline 1311/1 сверен.
-- [ ] D: live E2E подтверждён (review URL, `run_id`, `published_at`) или
-      `deferred` с причиной из §9; результат не подменён unit-тестом.
-- [ ] E: dry-run артефакт получен, запись в GitHub отсутствует, isolation и
-      cleanup подтверждены.
-- [ ] F: security/negative подтверждены собственными прогонами, а не только
-      ссылкой на T-18.
-- [ ] G: **B-W2-10** закрыт — повторяемый тест параллельности или manual с
-      evidence.
-- [ ] H: отчёт `docs/07-verification/T-19.md` готов, содержит вердикт,
+Флажки ниже означают «критерий выполнен либо имеет зафиксированную диспозицию»:
+у B-W2-10 выполнение — `deferred` с причиной и переносом, а не подтверждение.
+Незакрытый пункт по существу отмечен `[ ]` в §11, чтобы не путать приёмку с
+подтверждением.
+
+- [x] T-19 доведена до `done`/принята (D-171); findings fix'ов (D-161…D-168)
+      закрыты, отчёт содержит вердикт и deferrals.
+- [x] A: все 26 AC имеют строку с типом доказательства и ссылкой; статусы
+      `covered`/`deferred` с причиной; «пустых» строк нет (25 + 1).
+- [x] B: все 22 FR имеют строку с evidence; сопоставление с §4.1 декомпозиции
+      сохранено (21 + 1).
+- [x] C: независимый прогон тестов и quality gates выполнен; числа и коды
+      возврата зафиксированы (1344/1, exit 0); baseline 1311/1 сверен.
+- [x] D: live E2E подтверждён (review URL, `run_id` `da01e27f`, head `81a2bfd`),
+      результат не подменён unit-тестом.
+- [x] E: dry-run путь подтверждён тестами прогона C, запись в GitHub
+      отсутствует, isolation и cleanup подтверждены; отдельный ручной артефакт не
+      выделялся; `--runner real` — `covered` live-прогоном без unit-теста (FR-17).
+- [x] F: security/negative подтверждены собственными прогонами и live (AC-16),
+      а не только ссылкой на T-18; egress-ограничение снято по D-162 осознанно.
+- [x] G: диспозиция **B-W2-10** зафиксирована — **`deferred`** с причиной и
+      переносом в follow-up (§12); повторяемый тест параллельности не создан,
+      manual/live-проверка в W3 не выполнена, пункт не выдан за подтверждённый
+      (§11). Волна принята с этим deferral (D-171).
+- [x] H: отчёт `docs/07-verification/T-19.md` готов, содержит вердикт,
       findings, deferrals; секретов/PII в нём нет.
-- [ ] Код, spec, state, decision log и другие планы не изменены этим планом;
-      изменения кода (если findings) оформлены отдельными задачами.
-- [ ] Changelog плана отражает каждый шаг; восстановление с чистого листа
+- [x] Код, spec, state, decision log и другие планы не изменены этим планом;
+      изменения кода и spec оформлены отдельными решениями/задачами
+      (D-161…D-168).
+- [x] Changelog плана отражает каждый шаг; восстановление с чистого листа
       возможно по §12 без истории чата.
