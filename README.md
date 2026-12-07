@@ -13,6 +13,9 @@
 - **Журнал сессии:** [`sessions/yandex-takehome-session.json`](sessions/yandex-takehome-session.json)
   — полный экспорт разработки (1731 сообщение). Замаскирован перед публикацией,
   список замен — в [`sessions/README.md`](sessions/README.md).
+- **Архитектура:** [`docs/01-concept/architecture.md`](docs/01-concept/architecture.md)
+  — восемь mermaid-схем: компоненты, поток PR → review, состояния job и run,
+  границы B, публикация, отказы, наблюдаемость, retention.
 - **Продукт:** [`reviewer/README.md`](reviewer/README.md) — запуск, конфигурация,
   runbook, архитектура.
 - **Процесс и гейты:** [`docs/00-process/process.md`](docs/00-process/process.md)

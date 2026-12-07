@@ -4,6 +4,9 @@
 репозитории (spec §14.1, D-072). Это не отдельный репозиторий. `.opencode/`
 остаётся dev harness и в поставку не входит.
 
+Схемы компонентов, потока PR → review, состояний job/run и границ B:
+[`../docs/01-concept/architecture.md`](../docs/01-concept/architecture.md).
+
 ## Статус
 
 - T-1: каркас пакета, типизированный конфиг и tooling.

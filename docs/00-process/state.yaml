@@ -43,6 +43,8 @@ artifacts:
   plan_template: docs/00-process/templates/plan.md
   concept_source: docs/01-concept/concept-v1.md
   concept: docs/01-concept/concept.md
+  architecture: docs/01-concept/architecture.md
+  diagrams: docs/01-concept/diagrams/
   research: docs/02-research/research.md
   sources: docs/02-research/sources.md
 open_questions:
