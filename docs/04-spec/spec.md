@@ -1251,7 +1251,7 @@ allowlist; `503` если не готов. Endpoint-ы на internal network; we
 
 | Поле | Назначение |
 |---|---|
-| `ts`, `level`, `service` | Время, уровень, `api`/`worker`/`publisher` |
+| `ts`, `level`, `service` | Время, уровень, `api`/`worker`/`poller` |
 | `event` | `webhook_received`, `job_queued`, `run_started`, `b_started`, `json_validated`, `publication_started`, `published`, `failed`, `skipped`, `superseded` |
 | `run_id`, `job_id` | Идентификаторы |
 | `repo`, `pr_number`, `head_sha` | Контекст |

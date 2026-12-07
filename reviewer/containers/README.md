@@ -178,9 +178,13 @@ Reference-запуск (пути run-root подставьте свои):
 RUN_ID="$(uuidgen | tr '[:upper:]' '[:lower:]')"
 RUN_ROOT="${RUN_ROOT:-$PWD/runs}"
 
-# B is not a Compose service; create its dedicated network once (T-6 does this
-# in deployment as well). It must not be the default control network.
-docker network create reviewer-provider 2>/dev/null || true
+# B is not a Compose service; create its dedicated internal network once. The
+# runner (`app.docker_client.ensure_network`) creates it as `--internal` too;
+# an internal network has no gateway to the host/Internet, so B can only reach
+# a provider proxy/sidecar attached to the same network (spec §10.1/§11.2).
+# A plain (non-internal) network gives B unbounded egress and is refused by the
+# runner (`runner_network_insecure`).
+docker network create --internal reviewer-provider 2>/dev/null || true
 
 docker run --rm \
   --name "reviewer-b-$RUN_ID" \
@@ -220,10 +224,14 @@ docker run --rm \
   `OPENCODE_DB=/tmp/opencode/opencode.db`; значения из `docker run -e` не
   могут это ослабить.
 - **Сеть:** B подключается только к сети `reviewer-provider`, не к default
-  control network (app/PostgreSQL). Сеть создаётся deployment-ом или T-6; в
-  Compose она не описана, потому что B не сервис. Egress allowlist до
-  Alfagen — host-level firewall/proxy; его проверяет T-18. Docker bridge сам
-  по себе egress не ограничивает.
+  control network (app/PostgreSQL). Сеть создаётся deployment-ом или T-6
+  (`ensure_network`) как **`--internal`**: у неё нет gateway наружу, поэтому B
+  не имеет egress в интернет. Доступ к провайдеру даёт sidecar/proxy на той же
+  internal-сети (рекомендуется) либо осознанное отступление с принятым риском
+  (`DockerNetworkConfigError`/`runner_network_insecure` на небезопасной сети —
+  fail closed, D-157). Egress-allowlist проверяет T-18: детерминированные тесты
+  (`internal=true`, отказ на `Internal=false`) и `manual`-probe на реальном
+  демоне.
 - **Ресурсы:** pids 256, memory 2 GB, CPU 2, tmpfs 512 MB (spec §11.2).
 - **Версия:** официальный `ghcr.io/anomalyco/opencode:2.4.2` запинен по
   multi-arch index digest

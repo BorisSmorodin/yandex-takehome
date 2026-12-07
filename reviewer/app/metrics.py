@@ -167,6 +167,11 @@ class Registry:
         with self._lock:
             return histogram.counts.get(_series_key(labels), 0)
 
+    def histogram_sum(self, name: str, labels: LabelSet | None = None) -> float:
+        histogram = self._histograms[name]
+        with self._lock:
+            return histogram.sums.get(_series_key(labels), 0.0)
+
     def reset(self) -> None:
         with self._lock:
             for metric in self._counters.values():

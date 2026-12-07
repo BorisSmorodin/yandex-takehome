@@ -45,7 +45,7 @@ from app.github import (
     ReviewPublicationProvider,
 )
 from app.metrics import inc_counter
-from app.observability import log_event
+from app.observability import log_event, sanitize_error_message
 from app.output_safety import OutputSafety, SafetyBlockReason
 from app.review_schema import (
     INCOMPLETE_REASON_PRIORITY,
@@ -600,6 +600,7 @@ class Publisher:
             status="failed",
             stage="output_blocked",
             error_code=REASON_OUTPUT_BLOCKED,
+            error_message=self._safe_error(REASON_OUTPUT_BLOCKED),
             suspected_injection=suspected_injection,
             redacted_count=redacted_count,
             review_complete=review_complete,
@@ -631,20 +632,22 @@ class Publisher:
         if isinstance(exc, GitHubNotFoundError):
             if not_found_is_skip:
                 return self._skip(REASON_PR_NOT_FOUND)
-            return self._failure(exc.code, prepared=prepared)
+            return self._failure(exc.code, prepared=prepared, message=str(exc))
         if isinstance(exc, GitHubUnprocessableError):
-            return self._failure(REASON_UNPROCESSABLE, prepared=prepared)
+            return self._failure(REASON_UNPROCESSABLE, prepared=prepared, message=str(exc))
         if isinstance(exc, GitHubResponseError):
-            return self._failure(exc.code, prepared=prepared)
-        return self._failure("github_error", prepared=prepared)
+            return self._failure(exc.code, prepared=prepared, message=str(exc))
+        return self._failure("github_error", prepared=prepared, message=str(exc))
 
     def _failure(
         self,
         reason: str,
         *,
         prepared: _PreparedReview | None = None,
+        message: str | None = None,
     ) -> PublicationResult:
         inc_counter("publication_total", {"result": "failed"})
+        safe_message = self._safe_error(message or reason)
         log_event(
             logger,
             logging.WARNING,
@@ -654,6 +657,8 @@ class Publisher:
             status="failed",
             stage="publication_failed",
             error_code=reason,
+            error_message=safe_message,
+            reason=reason,
         )
         return PublicationResult(
             status=PublicationStatus.FAILED,
@@ -680,6 +685,7 @@ class Publisher:
             status="retry",
             stage="publication_retry",
             error_code=reason,
+            error_message=self._safe_error(reason),
         )
         return PublicationResult(
             status=PublicationStatus.RETRY,
@@ -727,6 +733,22 @@ class Publisher:
     def _has_pat(self) -> bool:
         pat = self._settings.github_pat
         return pat is not None and bool(pat.get_secret_value().strip())
+
+    def _secret_values(self) -> tuple[str, ...]:
+        """Configured secret values, used only to scrub error fields (never logged)."""
+        values: list[str] = []
+        for secret in (self._settings.github_pat, self._settings.alfagen_api_key):
+            if secret is None:
+                continue
+            value = secret.get_secret_value()
+            if value:
+                values.append(value)
+        return tuple(values)
+
+    def _safe_error(self, message: str | None) -> str | None:
+        if message is None:
+            return None
+        return sanitize_error_message(message, self._secret_values())
 
     def _now(self) -> datetime:
         value = self._clock()

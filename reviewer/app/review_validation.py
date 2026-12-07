@@ -765,12 +765,18 @@ def _normalize(
     extracted: ExtractedReview,
 ) -> NormalizedReview:
     received = len(review.findings)
+    # Deterministic total order (spec §7.3: severity, path, line, id). ``id`` is
+    # unique inside a review (duplicate ids are rejected earlier), so the sort
+    # key is a total order: the same set of findings in any input order yields
+    # the same output order, the same "keep the first" conflict tie-break and
+    # the same cap truncation (T-12).
     ordered = sorted(
         review.findings,
         key=lambda finding: (
             SEVERITY_ORDER[finding.severity],
             finding.path,
             finding.line,
+            finding.id,
         ),
     )
 

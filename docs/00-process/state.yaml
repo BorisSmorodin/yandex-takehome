@@ -310,6 +310,26 @@ open_questions:
     answer: T-13 APPROVE (D-149). Детерминированная детекция языка в C, caps из настроек с clamp, fixture-чек-лист. 1127 тестов.
   - id: Q-56
     question: Реализовать T-16 (observability) в W2.
+    status: closed
+    phase: implement
+    answer: T-16 APPROVE (D-152). JSON-логи с allowlist, 18 метрик §12.2, /metrics internal-only, санитизированный error_message. 1203 теста.
+  - id: Q-57
+    question: Реализовать T-12 (параллельные read-only сабагенты) в W2.
+    status: closed
+    phase: implement
+    answer: T-12 APPROVE (D-153). Tool-allowlist runtime-аудит, детерминизм агрегации, AC-26. 1233 теста. Follow-up F-1 (fail-open tool без part) → T-18.
+  - id: Q-58
+    question: Реализовать T-17 (retention, purge, runbook) в W2.
+    status: closed
+    phase: implement
+    answer: T-17 APPROVE (D-155). Purge с батчами, миграция индексов, runbook-команды исполняются тестом. 1265 тестов.
+  - id: Q-59
+    question: Реализовать T-18 (security и negative suite) в W2, включая fail-open F-1 из T-12.
+    status: closed
+    phase: implement
+    answer: T-18 APPROVE (D-159). Egress internal-only с проверкой флага, injection e2e по 7 поверхностям, PAT isolation, write-attempt, fail-open закрыт. W2 закрыт: 1311 тестов.
+  - id: Q-60
+    question: Финальная приёмка W2 — обновить план, проверить AC coverage, закоммитить.
     status: in_progress
     phase: implement
-next: T-16_implement
+next: W2_acceptance

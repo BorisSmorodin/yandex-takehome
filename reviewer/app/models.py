@@ -143,6 +143,8 @@ class Job(Base):
             "pr_number",
             "created_at",
         ),
+        # Retention purge scan (spec §10.6, migration 0002).
+        Index("ix_jobs_finished_at", "finished_at"),
     )
 
     id: Mapped[UUID] = mapped_column(
@@ -223,6 +225,8 @@ class Run(Base):
             name="ck_runs_incomplete_reason",
         ),
         Index("ix_runs_status", "status"),
+        # Retention purge scan (spec §10.6, migration 0002).
+        Index("ix_runs_finished_at", "finished_at"),
         Index("ix_runs_repo_pr_head_sha", "repo_full_name", "pr_number", "head_sha"),
         Index(
             "uq_runs_review_per_head_sha",
@@ -294,6 +298,8 @@ class WebhookDelivery(Base):
             "pr_number IS NULL OR pr_number > 0",
             name="ck_webhook_deliveries_pr_number_positive",
         ),
+        # Retention purge scan (spec §10.6, migration 0002).
+        Index("ix_webhook_deliveries_received_at", "received_at"),
     )
 
     delivery_id: Mapped[str] = mapped_column(Text, primary_key=True)

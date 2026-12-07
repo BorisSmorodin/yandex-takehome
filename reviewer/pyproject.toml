@@ -32,7 +32,13 @@ package = false
 minversion = "8.0"
 testpaths = ["tests"]
 pythonpath = ["."]
-addopts = ["-ra", "--strict-markers", "--strict-config"]
+# ``manual`` tests need a provisioned live environment (Docker/image/network);
+# exclude them from the default suite. Run them explicitly with ``pytest -m manual``.
+addopts = ["-ra", "-m", "not manual", "--strict-markers", "--strict-config"]
+markers = [
+    # Live checks that need Docker/Compose/network; skipped without it (B-W2-1).
+    "manual: requires a provisioned live environment (Docker, image, network)",
+]
 
 [tool.ruff]
 target-version = "py313"

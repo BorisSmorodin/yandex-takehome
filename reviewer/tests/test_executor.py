@@ -313,6 +313,27 @@ def test_runner_transient_failure_returns_retry_without_publication(tmp_path: Pa
     assert publisher.requests == []
 
 
+def test_runner_forbidden_tool_fails_closed_without_publication(tmp_path: Path) -> None:
+    """T-12/AC-26: the runner's tool-audit result is terminal, never published.
+
+    The runner returns ``runner_forbidden_tool`` with ``retryable=False``; the
+    executor must map that to ``FAILED`` and must not call the publisher. This
+    proves the tool audit reaches the run outcome, not only the runner result.
+    """
+    settings = _settings(tmp_path)
+    runner = ScriptedRunner([_runner_failure(error_code="runner_forbidden_tool", retryable=False)])
+    publisher = ScriptedPublisher([])
+    context = _context(tmp_path)
+
+    result = _run(_executor(settings, runner, publisher, tmp_path=tmp_path).execute(context))
+
+    assert result.status is ExecutionStatus.FAILED
+    assert result.reason == "runner_forbidden_tool"
+    assert result.dead_letter is True
+    assert len(runner.requests) == 1  # no repair run
+    assert publisher.requests == []
+
+
 def test_runner_transient_failure_after_deadline_fails_without_retry(tmp_path: Path) -> None:
     settings = _settings(tmp_path)
     runner = ScriptedRunner([_runner_failure(error_code="provider_network", retryable=True)])

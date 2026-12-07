@@ -14,6 +14,7 @@ from app.docker_client import (
     ContainerUsage,
     DockerClientError,
     DockerImageMissingError,
+    DockerNetworkConfigError,
     DockerSdkClient,
     _parse_created,
 )
@@ -127,22 +128,34 @@ class _FakeImages:
         return object()
 
 
+class _FakeNetwork:
+    """A docker-py ``Network`` double: the daemon-reported inspect payload."""
+
+    def __init__(self, name: str, *, internal: bool) -> None:
+        self.name = name
+        self.attrs: dict[str, Any] = {"Name": name, "Internal": internal}
+
+
 class _FakeNetworks:
     def __init__(self) -> None:
         self.present = False
+        self.internal = True
         self.get_error: Exception | None = None
         self.create_error: Exception | None = None
         self.create_conflict = False
+        # When set, the daemon ignores ``internal=True`` on create and stores
+        # this value instead — used to prove the post-create re-check fails closed.
+        self.create_internal_override: bool | None = None
         self.create_calls: list[tuple[str, dict[str, object]]] = []
 
-    def get(self, name: str) -> object:
+    def get(self, name: str) -> _FakeNetwork:
         if self.get_error is not None:
             raise self.get_error
         if not self.present:
             raise NotFound("network not found")
-        return object()
+        return _FakeNetwork(name, internal=self.internal)
 
-    def create(self, name: str, **kwargs: object) -> object:
+    def create(self, name: str, **kwargs: object) -> _FakeNetwork:
         self.create_calls.append((name, kwargs))
         if self.create_error is not None:
             raise self.create_error
@@ -150,7 +163,11 @@ class _FakeNetworks:
             self.present = True
             raise APIError("already exists")
         self.present = True
-        return object()
+        if self.create_internal_override is not None:
+            self.internal = self.create_internal_override
+        else:
+            self.internal = bool(kwargs.get("internal", False))
+        return _FakeNetwork(name, internal=self.internal)
 
 
 class _FakeContainerCollection:
@@ -493,11 +510,58 @@ def test_ensure_network_creates_missing_network_and_handles_race() -> None:
     adapter.ensure_network("reviewer-provider")
     assert fake.networks.create_calls[0][0] == "reviewer-provider"
     assert fake.networks.create_calls[0][1]["driver"] == "bridge"
+    # F-1: the provider network is created without a NAT gateway to the host.
+    assert fake.networks.create_calls[0][1]["internal"] is True
     assert fake.networks.create_calls[0][1]["check_duplicate"] is True
 
     race = _FakeSdkClient()
     race.networks.create_conflict = True
+    race.networks.internal = True
     DockerSdkClient(race).ensure_network("reviewer-provider")
+
+
+def test_ensure_network_reuses_an_existing_internal_network() -> None:
+    fake = _FakeSdkClient()
+    fake.networks.present = True
+    fake.networks.internal = True
+
+    # No error and no create call: the existing internal network is reused.
+    DockerSdkClient(fake).ensure_network("reviewer-provider")
+
+    assert fake.networks.create_calls == []
+
+
+def test_ensure_network_fails_closed_on_an_existing_non_internal_network() -> None:
+    fake = _FakeSdkClient()
+    fake.networks.present = True
+    fake.networks.internal = False
+
+    with pytest.raises(DockerNetworkConfigError, match="not internal"):
+        DockerSdkClient(fake).ensure_network("reviewer-provider")
+    # It must not recreate or "fix" an operator's unsafe network silently.
+    assert fake.networks.create_calls == []
+
+
+def test_ensure_network_fails_closed_when_the_daemon_ignores_internal() -> None:
+    # A create that returns a non-internal network (daemon ignored the flag)
+    # must not be accepted: the run would have unbounded egress.
+    fake = _FakeSdkClient()
+    fake.networks.create_internal_override = False
+
+    with pytest.raises(DockerNetworkConfigError, match="not internal"):
+        DockerSdkClient(fake).ensure_network("reviewer-provider")
+    assert fake.networks.create_calls[0][1]["internal"] is True
+
+
+def test_ensure_network_race_into_a_non_internal_network_fails_closed() -> None:
+    # Another actor created the network between get/create and it is not
+    # internal: the race path must still reject it.
+    fake = _FakeSdkClient()
+    fake.networks.create_conflict = True
+    fake.networks.internal = False
+
+    with pytest.raises(DockerNetworkConfigError, match="not internal"):
+        DockerSdkClient(fake).ensure_network("reviewer-provider")
 
 
 def test_ensure_network_errors_are_wrapped() -> None:

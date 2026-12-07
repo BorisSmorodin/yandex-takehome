@@ -68,7 +68,7 @@ from app.inputs import build_comments_payload, build_pr_payload, build_task_payl
 from app.metrics import inc_counter, observe_histogram
 from app.migrations import current_revision, head_revision
 from app.models import Job, JobStatus, PrLock, Run, RunStatus
-from app.observability import configure_logging, log_event
+from app.observability import configure_logging, log_event, sanitize_error_message
 from app.publisher import Publisher
 from app.runner import OpenCodeRunner
 from app.sweeper import Sweeper
@@ -994,6 +994,9 @@ class Worker:
             head_sha=job.head_sha,
             reason=reason,
             error_code=None if status == JobStatus.DONE else reason,
+            error_message=None
+            if status == JobStatus.DONE
+            else sanitize_error_message(message, self._secret_values()),
         )
         return WorkerResult(
             outcome=self._outcome_for(status),
@@ -1234,6 +1237,11 @@ class Worker:
             head_sha=job.head_sha,
             reason=reason,
             error_code=None if job_status == JobStatus.DONE else reason,
+            # The persisted message is already ``_sanitize``-d; the helper is a
+            # second bound/credential pass so the field can never exceed 500.
+            error_message=None
+            if job_status == JobStatus.DONE
+            else sanitize_error_message(message, self._secret_values()),
             wall_time_ms=result.wall_time_ms or executor_ms,
             queue_wait_ms=job.queue_wait_ms,
             tokens_input=result.tokens_input,
@@ -1278,10 +1286,23 @@ class Worker:
                 type(exc).__name__,
             )
 
+    def _secret_values(self) -> tuple[str, ...]:
+        """Configured secrets scrubbed from log/persisted error text.
+
+        Includes the provider key: the worker never logs it either (spec §12.1),
+        and an executor error message could echo it indirectly.
+        """
+        values: list[str] = []
+        for secret in (self._settings.github_pat, self._settings.alfagen_api_key):
+            if secret is None:
+                continue
+            value = secret.get_secret_value()
+            if value:
+                values.append(value)
+        return tuple(values)
+
     def _sanitize(self, message: str) -> str:
-        pat = self._settings.github_pat
-        secrets = (pat.get_secret_value(),) if pat is not None else ()
-        return sanitize_message(message, secrets=secrets)
+        return sanitize_message(message, secrets=self._secret_values())
 
     @staticmethod
     def _outcome_for(status: JobStatus) -> WorkerOutcome:

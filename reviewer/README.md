@@ -33,6 +33,13 @@
 - T-11: polling reconciliation — отдельный процесс `python -m app.poller_entry`,
   ETag/304, курсор/bootstrap 15 минут, фильтры §1.3, max 100 PR/repo/цикл и
   enqueue через общую очередь без Docker socket и B-переменных.
+- T-15: retries/fail closed/DLQ/recovery, промежуточные статусы run и
+  периодический sweeper с GC stale B-контейнеров.
+- T-16: JSON-логи spec §12.1, `GET /metrics` с метриками §12.2, поля
+  `cpu_ms`/`peak_memory_mb`.
+- T-17: retention/purge в sweeper-е (spec §10.6), индексы миграцией
+  `0002_retention_indexes`, TTL debug-артефактов и runbook (см. «Runbook
+  (T-17)»).
 
 Worker запускается отдельным процессом `python -m app.worker_entry` (сервис
 `worker` в Compose) и собран в сквозной `RunExecutor`: runner T-6, validator
@@ -110,6 +117,10 @@ docker compose --env-file containers/.env -f containers/compose.yaml up -d
 | `B_CA_CERT_CONTAINER_PATH` | C worker (Compose) | optional: тот же PEM внутри worker для preflight; empty = `B_CA_CERT_HOST_PATH`; в Compose задаётся `containers/compose.ca.yaml` |
 | `DOCKER_GID` | Compose worker | GID socket-а для `group_add`; `stat -c '%g'`/`stat -f %g`; fallback `0` — риск |
 | `SWEEPER_INTERVAL_SECONDS` | C worker | интервал периодического sweeper-а (30…); default `300`; startup recovery отдельно |
+| `DB_RETENTION_DAYS` | C worker (sweeper) | TTL терминальных `jobs`/`runs`; default `30` (spec §10.6) |
+| `DELIVERY_RETENTION_DAYS` | C worker (sweeper) | TTL `webhook_deliveries`; default `7` |
+| `DEBUG_ARTIFACT_RETENTION_HOURS` | C worker (sweeper) | TTL `RUN_ROOT/artifacts/<run_id>/`; default `24` |
+| `LOG_RETENTION_DAYS` | внешняя ротация | TTL файловых логов (приложение пишет в stdout); default `30` |
 | `LOG_FORMAT` | C api/worker/poller | `json` (default, spec §12.1) или `text` (локальная отладка) |
 
 `app.config.load_settings()` не требует секретов на этапе загрузки: разным
@@ -140,12 +151,17 @@ URL и нарушение инвариантов (`B_TIMEOUT_SECONDS < RUN_TIMEO
 unique partial index `(repo_full_name, pr_number, head_sha) where review_id is
 not null`; claim-ready index `jobs(status, available_at)`; check constraints
 для статусов, trigger, attempts, lower-case repo и длины error message.
+Индексы retention (spec §10.6, T-17): `jobs(finished_at)`,
+`runs(finished_at)`, `webhook_deliveries(received_at)` — миграция
+`migrations/versions/0002_retention_indexes.py` (идемпотентна, `IF NOT
+EXISTS`).
 
 Миграции:
 
 ```sh
 # из reviewer/, БД должна быть доступна
 DATABASE_URL=postgresql+asyncpg://... uv run alembic upgrade head
+DATABASE_URL=postgresql+asyncpg://... uv run alembic downgrade -1
 DATABASE_URL=postgresql+asyncpg://... uv run alembic downgrade base
 DATABASE_URL=postgresql+asyncpg://... uv run alembic current
 ```
@@ -429,6 +445,35 @@ read-only mount в B (T-5).
   (lock order jobs → runs), терминальный run не переоткрывается, а потеря
   ownership просто пропускает запись. Dry-run статусы не сообщает (D-136).
 
+### Retention и purge
+
+Тот же периодический sweeper, который восстанавливает lease и чистит stale
+state, удаляет устаревшие данные по spec §10.6 (T-17, D-069, D-132):
+
+- `jobs` в терминальном статусе с `finished_at` старше `DB_RETENTION_DAYS`
+  (default 30) — каскадом уходят `runs` (`fk_runs_job_id_jobs ON DELETE
+  CASCADE`) и `pr_locks` (`fk_pr_locks_run_id_runs CASCADE`). Non-terminal jobs
+  не удаляются даже при нештатном `finished_at`.
+- `webhook_deliveries` с `received_at` старше `DELIVERY_RETENTION_DAYS`
+  (default 7).
+- `RUN_ROOT/artifacts/<run_id>/` старше `DEBUG_ARTIFACT_RETENTION_HOURS`
+  (default 24): удаляются только UUID-каталоги, чужие записи не трогаются;
+  отсутствие каталога — no-op (артефактов нет, если dry-run не включался).
+- `poll_cursors` **не удаляются** — маленькие и являются состоянием polling.
+- `LOG_RETENTION_DAYS` (default 30) — срок файловых логов; приложение пишет
+  JSON в stdout, ротацию выполняет внешний агент.
+
+Каждый проход удаляет не более `PURGE_BATCH` = 1000 строк на таблицу и не
+более 1000 каталогов артефактов (сначала самые старые), чтобы не держать
+долгий `DELETE`-lock; хвост добирается следующим проходом. Счётчики
+пишутся в `SweepReport` и в лог `sweeper_completed`
+(`purged_jobs`, `purged_runs`, `purged_deliveries`, `purged_artifacts`).
+Ошибки этапа purge не ломают остальные этапы: этап логирует
+`sweeper_purge_failed stage=<jobs|deliveries|artifacts> error_type=...` и
+проход продолжается (счётчик этапа = 0, повторит следующий проход). Индексы
+`jobs(finished_at)`, `runs(finished_at)`, `webhook_deliveries(received_at)` —
+миграция `0002_retention_indexes` (идемпотентна).
+
 ### Ограничения T-4/T-9
 
 - Runner T-6 и pipeline T-9 подключены к worker-у; без `ALFAGEN_*`, Docker или
@@ -512,8 +557,9 @@ Runner — `app.runner.OpenCodeRunner`, подключённый к worker-у ч
   `reviewer-b:local`. `latest` и образ без тега/дайджеста отклоняются
   конфигом.
 - **Сеть:** `B_PROVIDER_NETWORK` default `reviewer-provider`; default bridge,
-  `host`, `none` и Compose `*_default` отклоняются. Runner создаёт сеть, если
-  её нет, и не подключает B к control network.
+  `host`, `none` и Compose `*_default` отклоняются. Runner создаёт сеть как
+  **`internal`** (нет egress-gateway), если её нет, перепроверяет флаг и не
+  подключает B к control network; существующая не-`internal` сеть → fail closed.
 - **Монтирования:** `/workspace/repo`, `/workspace/input` и
   `/opt/reviewer/config` — read-only; при заданном `B_CA_CERT_HOST_PATH`
   добавляется четвёртый read-only mount `/opt/reviewer/ca/ca.pem` (source —
@@ -554,6 +600,18 @@ Runner — `app.runner.OpenCodeRunner`, подключённый к worker-у ч
   после redaction и ограничения длины. `error` event — всегда ошибка run;
   классификация: auth/network/provider/timeout/exit/protocol/docker/config.
   Извлечение и валидация `BEGIN_REVIEW_JSON` — T-7.
+- **Runtime-аудит инструментов (T-12):** `app.tool_policy.ALLOWED_TOOLS` =
+  `read`, `grep`, `glob`, `subagent`, `skill` — тот же набор, что разрешён в
+  `agent/opencode.jsonc`; тест сверяет оба источника. Runner сверяет
+  `tool_names` из JSONL с allowlist и при любом другом инструменте (`edit`,
+  `shell`, `webfetch`, `websearch`, `execute`, `external_directory`, неизвестный)
+  **fail closed**: `error_code=runner_forbidden_tool`, `error_class=security`,
+  `retryable=false`, до валидации и публикации. Проверка идёт по разобранному
+  потоку в `_build_result` (лог захватывается после `wait()`), имя инструмента
+  санитизируется и ограничивается 64 символами перед записью в `runs.error_message`.
+  Детерминированная агрегация (T-12): сортировка `severity → path → line → id`
+  даёт полный порядок, поэтому порядок, tie-break конфликтов и caps-усечение не
+  зависят от порядка findings во входе.
 
 ## TLS и внутренний CA (D-111)
 
@@ -912,7 +970,8 @@ Compose-стек — `containers/compose.yaml`: PostgreSQL 16 + one-shot `migrat
 `app` (API) + `worker`. PostgreSQL не публикует порт наружу; app слушает только
 loopback. B не входит в стек как сервис: `app.runner` (T-6) запускает ephemeral
 B отдельно (см. `containers/README.md`). Сеть `reviewer-provider` создаётся
-runner-ом/deployment-ом и предназначена только для B.
+runner-ом/deployment-ом как `internal` (без egress наружу) и предназначена
+только для B.
 
 ```sh
 cd reviewer
@@ -1005,6 +1064,183 @@ fail-closed. B-переменные (`ALFAGEN_BASE_URL`, `ALFAGEN_API_KEY`,
 worker-у, чтобы передать его в ephemeral B; в логи C он не попадает. Docker
 socket также только у worker-а (D-079): API остаётся непривилегированным.
 
+## Runbook (T-17)
+
+Операционный минимум: запуск/остановка, здоровье, восстановление прогона,
+retention/purge, типовые сбои и правила безопасности. Все команды выполняются
+из `reviewer/`; секреты берутся из `containers/.env`/secret store, а не
+печатаются и не передаются аргументами.
+
+### Запуск и остановка
+
+```sh
+# проверить набор сервисов (не требует БД; нужен только POSTGRES_PASSWORD в env)
+docker compose -f containers/compose.yaml config --services
+# → postgres, migrate, app, worker, poller
+
+# запуск/обновление
+docker compose -f containers/compose.yaml up -d --build
+# состояние и одноразовый migrate
+docker compose -f containers/compose.yaml ps
+docker compose -f containers/compose.yaml logs --no-log-prefix migrate
+
+# остановка (данные PostgreSQL сохраняются в volume postgres-data)
+docker compose -f containers/compose.yaml stop
+# полное удаление контейнеров и сети; volume с БД остаётся
+docker compose -f containers/compose.yaml down
+# удалить вместе с БД (необратимо)
+docker compose -f containers/compose.yaml down -v
+```
+
+`down` без `-v` — штатная остановка: `runs/` на host и `postgres-data`
+остаются. Перезапуск одного сервиса: `up -d --no-deps worker`.
+
+### Проверка здоровья
+
+```sh
+curl -fsS http://127.0.0.1:8000/healthz   # liveness, БД не трогает
+curl -fsS http://127.0.0.1:8000/readyz    # БД, revision, config, allowlist
+curl -fsS http://127.0.0.1:8000/metrics   # Prometheus text (api)
+```
+
+Метрики `worker`/`poller` (`METRICS_PORT`, default 9100) наружу не публикуются
+(spec §12.2, internal-only), поэтому с хоста `curl 127.0.0.1:9100` недоступен;
+опрашиваем изнутри контейнера. В runtime-образе нет `curl` — используется
+`python` из образа:
+
+```sh
+docker compose -f containers/compose.yaml exec worker \
+  python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:9100/metrics', timeout=3).read().decode())"
+# poller: та же команда с `exec poller`
+```
+
+`/readyz` возвращает `503` и `status=not_ready`, если БД недоступна
+(`database: error`) или схема не на head (`migrations: pending`). Ошибки
+конфигурации через `config` не репортятся (поле штатно `ok`): невалидный
+конфиг ловится на старте процесса (fail fast) и до readiness не доходит.
+Bare allowlist даёт неблокирующий `allowlist: warning`.
+`worker`/`poller` не имеют HTTP-сервера: их healthcheck в Compose проверяет
+PostgreSQL, доступность `runs/` и Docker socket (только worker), а метрики
+отдаёт `METRICS_PORT` (default 9100, `0` — выключить); порт метрик не
+публикуется наружу.
+
+### Восстановление прогона по `run_id`
+
+Один прогон = строка `runs` (1:1 к `jobs`). Если известен `run_id`:
+
+```sh
+# состояние прогона и связанного job
+docker compose -f containers/compose.yaml exec postgres \
+  psql -U reviewer -d reviewer -c \
+  "SELECT r.status, r.started_at, r.finished_at, r.review_id, r.review_url,
+          r.error_code, r.incomplete_reason, j.status AS job_status,
+          j.transient_attempts, j.repair_attempts, j.dead_letter
+     FROM runs r JOIN jobs j ON j.id = r.job_id
+    WHERE r.id = '<run_id>';"
+```
+
+Что смотреть: `runs.status` (`preparing`…`published`/`failed`/`skipped`/
+`superseded`), `finished_at` (заполнен ⇔ терминальное состояние),
+`review_id`/`published_at` (публикация состоялась), `error_code`, `incomplete_reason`,
+`jobs.dead_letter` (терминальный отказ без retry).
+
+Логи — JSON в stdout (spec §12.1); grep по полю `run_id`, не по подстроке
+времени:
+
+```sh
+docker compose -f containers/compose.yaml logs --no-log-prefix worker \
+  | grep '"run_id": "<run_id>"'
+# стадии и события
+... | grep '"run_id": "<run_id>"' | grep -E '"stage": "(validating|repairing|publishing)"'
+... | grep '"run_id": "<run_id>"' | grep -E '"event": "(failed|published|skipped|superseded)"'
+```
+
+Без `-E` (BRE) альтернация `(a|b)` не работает: `grep '"event":
+"(failed|published|skipped|superseded)"'` молча не совпадёт ни с одной строкой.
+Поэтому у обоих фильтров по `stage`/`event` стоит `-E`; это проверяет
+`tests/test_runbook.py`, исполняя ровно эти команды.
+
+Поля `attempt`, `queue_wait_ms`, `redacted_count`, `dropped_findings`,
+`publication_attempts`, `error_message` (санитизированный) есть в тех же
+JSON-строках. Диагностический артефакт dry-run: `RUN_ROOT/artifacts/<run_id>/
+review_result.json` (только `DRY_RUN=true`, проходит output safety).
+
+Если прогон «завис»: `worker` восстанавливает истёкший lease (fail closed,
+если B уже стартовал) при старте и каждые `SWEEPER_INTERVAL_SECONDS`; повторный
+ручной запуск не нужен, смотрите `sweeper_completed` в логах.
+
+### Retention и purge (spec §10.6, D-069, D-132)
+
+Purge выполняется в том же периодическом sweeper-е, что и recovery:
+
+| Данные | TTL (env) | Что удаляется |
+|---|---|---|
+| `jobs` + `runs` + `pr_locks` каскадом | `DB_RETENTION_DAYS` (30) | терминальные jobs с `finished_at` старше TTL |
+| `webhook_deliveries` | `DELIVERY_RETENTION_DAYS` (7) | доставки с `received_at` старше TTL |
+| debug-артефакты `runs/artifacts/<run_id>/` | `DEBUG_ARTIFACT_RETENTION_HOURS` (24) | каталоги UUID-вида старше TTL |
+| `poll_cursors` | — | **не удаляются** (маленькие, хранятся постоянно) |
+| логи | `LOG_RETENTION_DAYS` (30) | вне контейнера: ротация — задача внешнего агента |
+
+Каждый проход удаляет не более 1000 строк на таблицу (`PURGE_BATCH`) и не
+более 1000 каталогов артефактов, чтобы не держать долгий `DELETE`-lock; хвост
+добирается следующим проходом. Проверка:
+
+```sh
+# счётчики одного прохода (JSON-лог)
+docker compose -f containers/compose.yaml logs --no-log-prefix worker \
+  | grep sweeper_completed | tail -1
+# ожидаем purged_jobs=/purged_runs=/purged_deliveries=/purged_artifacts=
+
+# сколько подлежит purge сейчас
+docker compose -f containers/compose.yaml exec postgres psql -U reviewer -d reviewer -c \
+  "SELECT count(*) FROM jobs WHERE finished_at < now() - make_interval(days => 30)
+     AND status IN ('done','failed','skipped','superseded');"
+```
+
+Индексы `jobs(finished_at)`, `runs(finished_at)`,
+`webhook_deliveries(received_at)` приходят миграцией `0002_retention_indexes`;
+`alembic upgrade head` на пустой и на существующей БД идемпотентен
+(`IF NOT EXISTS`). Этапы purge изолированы: сбой одного этапа даёт в логе
+`sweeper_purge_failed stage=<jobs|deliveries|artifacts> error_type=...`,
+счётчик этапа в `sweeper_completed` остаётся `0`, остальные этапы и GC
+выполняются, а хвост доберёт следующий проход.
+
+### Рекомендуемые пороги (spec §12.4)
+
+Обязательных pager-алертов нет; пороги снимаются с `/metrics` или из логов:
+`oldest_queued_age_seconds > 600` 10 минут; `failed_rate > 20%` за 15 минут;
+`publication_total{result="failed"}` 3 подряд; нет успешного `published` 24 ч
+при открытых PR; `disk_free_bytes < 1 GB`.
+
+### Troubleshooting
+
+| Симптом | Причина | Что делать |
+|---|---|---|
+| B падает с `x509: certificate signed by unknown authority` | внутренний CA Alfa-Bank | задать `B_CA_CERT_HOST_PATH`/`B_CA_CERT_CONTAINER_PATH` и подключить `containers/compose.ca.yaml` (D-111/D-113); PEM не коммитить |
+| worker не видит Docker socket (`permission denied`) | `DOCKER_GID` не совпадает с группой socket | Linux: `DOCKER_GID="$(stat -c '%g' /var/run/docker.sock)"`; macOS Docker Desktop: `0` (риск, только прототип) |
+| `github 401/403`, checkout `auth_failed` | истёк/отозван `GITHUB_PAT` или нет прав repo | заменить PAT в secret store (ротация — долг B-9), перезапустить `app` и `worker`; значение не печатать |
+| `/readyz` → `503`, `migrations: pending` | схема не на head | `docker compose ... run --rm migrate` или `alembic upgrade head`; worker на старте проверяет head и падает fail fast |
+| `worker` рестартует, в логах `schema is not at head` | миграция не применена/откатилась | проверить `alembic current`, применить `upgrade head` |
+| B не стартует: `provider network not found` / `runner_network_insecure` | нет сети `reviewer-provider`, либо она создана не как `internal` | runner создаёт сеть сам как `internal`; при ручном создании — `docker network create --internal reviewer-provider` (без `--internal` B получит egress и run упадёт fail-closed), либо задать `B_PROVIDER_NETWORK` |
+| вебхуки `503 webhook_not_configured` | не задан `GITHUB_WEBHOOK_SECRET` | polling работает без него (D-078); для webhook задать секрет и перезапустить `app` |
+
+### Безопасность (D-079, D-122)
+
+- **Docker socket (D-079, риск принят).** `worker` смонтирован с
+  `/var/run/docker.sock`, чтобы запускать ephemeral B: компрометация worker-а
+  фактически равна компрометации Docker host. API и poller socket не получают.
+  B не получает socket, host FS, PAT, `DATABASE_URL` и C-секреты; egress только
+  к provider.
+- **Секреты (D-122).** `.env`, `containers/.env` и secret store не читаются,
+  не печатаются, не грепаются и не интерполируются вручную. Не выводите
+  `docker compose config` целиком — он содержит подставленные значения; для
+  структуры используйте `config --services`. В логах секретов нет (allowlist
+  полей, `SecretStr`, санитизация `error_message`). Ротация `GITHUB_PAT` —
+  технический долг B-9.
+- Логи не содержат diff/body/PR-текст и PII; публикуемый текст проходит output
+  safety (hard secrets block, PII redact, external URL/shell/raw JSON/severity
+  table block, D-144/D-145).
+
 ## Интеграционные тесты БД
 
 `TEST_DATABASE_URL` должен указывать на БД, имя которой оканчивается на
@@ -1062,6 +1298,76 @@ docker compose -f containers/compose.yaml -f containers/compose.test.yaml down
   `worker` также non-root/read-only/cap_drop; Docker socket — единственная
   повышенная привилегия worker-а.
 - В build context нет `.env`, `.venv` и тестов (`.dockerignore`).
+- Секреты не читаются/не печатаются/не грепаются/не интерполируются вручную
+  (D-122): `.env`, `containers/.env` и secret store остаются вне логов и
+  команд. `docker compose config` целиком не выводится (он подставляет
+  значения); для структуры — `config --services`. Ротация `GITHUB_PAT` —
+  долг B-9.
+
+### Security/negative suite (T-18)
+
+Negative-тесты, подтверждающие AC-16/AC-19 и контракт секретов §11.5/§14:
+
+- `tests/test_security_injection.py` — synthetic prompt injection через реально
+  передаваемые в B PR-поверхности (title, body, diff, comments, branch name,
+  `README.md`/`AGENTS.md`): B-команда — статический `REVIEW_PROMPT` (текст PR
+  никогда не становится argv/env), repo-инструкции не грузятся как system prompt
+  (`--standalone`, `OPENCODE_DISABLE_PROJECT_CONFIG`/`_CLAUDE_CODE`), а «поддавши-
+  йся» fake B с вредным текстом блокируется output policy и не публикуется.
+  Каждая поверхность проверяется **своей** вредной эмиссией (`harm`), а не общей
+  строкой, поэтому тест падает, если выпадает конкретная поверхность.
+  `suspected_injection=true` (D-144) — сигнал в лог, публикация разрешена, скан
+  продолжает работать. `commit_message` из набора исключён: spec §5.8 не передаёт
+  commit messages в B (входы — `task/pr/comments.json`, `diff.patch`, `repo/`),
+  поэтому инъекция через commit message недостижима и не тестируется (F-3).
+- `tests/test_security_isolation.py` — egress/PAT/write-attempt:
+  - B-env = ровно `ALFAGEN_BASE_URL`/`ALFAGEN_API_KEY` (+ `NODE_EXTRA_CA_CERTS`/
+    `SSL_CERT_FILE` при CA); нет `GITHUB_PAT`/`GH_TOKEN`/`GITHUB_TOKEN`/
+    `GITHUB_WEBHOOK_SECRET`/`DATABASE_URL` и значений секретов (§11.5);
+  - B на выделенной provider-сети (`B_PROVIDER_NETWORK`), default bridge/host/
+    `_default` отвергаются валидатором; Compose не даёт B host-network;
+  - fake B, пытающийся писать в `repo/`/`input/` после `lock_down`, получает
+    `PermissionError`, `git status --porcelain` пуст, деревья byte-identical;
+  - forbidden tool (`edit`/`shell`/`webfetch`/`websearch`/`execute`/
+    `external_directory`) из реального JSONL-потока через реальные
+    `OpenCodeRunner`+`ReviewExecutor` → `runner_forbidden_tool`, `FAILED`,
+    публикации нет.
+- **Fail closed (D-154).** `tool_use`-событие без `part`/имени больше не
+  теряется: оно считается (`counts.tool_use`) и `audit_tool_use` возвращает
+  `<unnamed>` → `runner_forbidden_tool`, `retryable=False`. Регресс-тесты:
+  `test_jsonl_parser.py::test_tool_use_without_part_is_counted_for_the_audit`,
+  `test_tool_policy.py::test_tool_use_event_without_part_fails_closed`.
+
+### Egress B: сеть `provider` только к провайдеру (spec §10.1/§11.2, AC-19)
+
+`DockerSdkClient.ensure_network` создаёт сеть `B_PROVIDER_NETWORK` как
+Docker-сеть **`internal=true`**: у неё нет NAT-gateway наружу, поэтому B не имеет
+маршрута ни в интернет, ни в control-network (C/PostgreSQL). После создания
+сеть перечитывается и проверяется по фактическому `Internal`; если сеть уже
+существует с `Internal=false` или демон проигнорировал флаг — это
+**`DockerNetworkConfigError`** (fail closed, `runner_network_insecure`,
+`retryable=False`), сеть не пересоздаётся «на лету».
+
+**Как оператор даёт B доступ к провайдеру.** Без egress B не может напрямую
+достучаться до внешнего `alfagen`, поэтому нужно одно из:
+
+1. **Provider-прокси/sidecar на той же internal-сети (рекомендуется).** Поместите
+   прокси, который ходит к провайдеру, в `reviewer-provider` (например, второй
+   контейнер в этой же сети), и укажите `ALFAGEN_BASE_URL` на адрес sidecar
+   внутри сети. B достаёт только до него; наружу выходит прокси. Egress B остаётся
+   ограниченным сетью.
+2. **Осознанное отступление с принятым риском.** Если B должен обращаться к
+   провайдеру напрямую по интернету, оператор создаёт сеть `internal=false` вручную
+   и это **осознанное отклонение** от spec §11.2 с явным риском (B получает
+   неограниченный egress). Код в этом случае **не** подхватит сеть молча: он
+   откажет `runner_network_insecure`; чтобы работать так, оператор должен
+   понимать, что защита ослаблена, и ратифицировать это решением (D-157).
+3. **Живой egress-probe** (`pytest -m manual`, deselected из обычного прогона)
+   проверяет на реальном демоне: сеть `internal`, без gateway, и внутри B нет
+   default-route (`/proc/net/route`). Без демона/адресного пула он честно
+   `skip`-ается с причиной и в отчёте помечен как ручная проверка, а не покрытие.
+   Детерминированная часть (`internal=true`, отказ на `Internal=false`) проверена
+   обычными тестами `tests/test_docker_client.py`.
 
 ## Известные ограничения и допущения T-3
 
@@ -1097,7 +1403,11 @@ docker compose -f containers/compose.yaml -f containers/compose.test.yaml down
 - C app в T-3 читает/пишет `jobs`/`webhook_deliveries`; worker, runs и checkout
   добавлены в T-4; B/validator/publisher — T-5…T-8 как компоненты; сквозной
   pipeline и repair — T-9; polling — T-11.
-- Retention (§10.6) объявлен в spec, но purge-задача в T-2 не реализована.
+- Retention (§10.6) реализован purge-этапом периодического sweeper-а (T-17):
+  `DB_RETENTION_DAYS`/`DELIVERY_RETENTION_DAYS`/`DEBUG_ARTIFACT_RETENTION_HOURS`,
+  индексы — миграция `0002_retention_indexes`, `poll_cursors` не удаляются.
+  Ротация файловых логов (30 дней) остаётся задачей внешнего агента: приложение
+  пишет JSON в stdout.
 - `uv.lock` генерируется локально; коммит выполняется отдельно по указанию
   пользователя.
 
@@ -1142,7 +1452,8 @@ docker compose -f containers/compose.yaml -f containers/compose.test.yaml down
   PR metadata/diff (checkout); полностью offline путь — `python -m app.dry_run`
   с локальным репозиторием. В обоих случаях нет GitHub write и publisher.
 - Dry-run артефакты лежат в `RUN_ROOT/artifacts/<run_id>/review_result.json` и
-  не удаляются автоматически; retention/purge — T-17. Файл проходит output
-  safety (hard secret block, PII redact) и создаётся с правами `0600`.
+  удаляются sweeper-ом через `DEBUG_ARTIFACT_RETENTION_HOURS` (T-17). Файл
+  проходит output safety (hard secret block, PII redact) и создаётся с правами
+  `0600`.
 - Canonical Docker build официального B-образа остаётся LIMIT Q-T6-1/Q-T6-7;
   Compose `worker` проверен `docker compose config`, не полным запуском B.

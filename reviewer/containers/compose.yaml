@@ -7,8 +7,9 @@ name: reviewer
 #
 # B (containers/Dockerfile.b) is intentionally NOT a Compose service. The C
 # worker starts one ephemeral B container per run via the Docker API with
-# read-only repo/input/config mounts, a tmpfs /tmp and only the pre-created
-# `reviewer-provider` network. See containers/README.md (T-5/T-6/T-9).
+# read-only repo/input/config mounts, a tmpfs /tmp and only the `internal`
+# `reviewer-provider` network (no egress gateway; provider via sidecar/proxy).
+# See containers/README.md (T-5/T-6/T-9/T-18, D-157).
 
 x-app-image: &app-image
   build:

@@ -471,3 +471,353 @@ def test_run_is_reconstructable_from_json_logs_by_run_id(
     serialized = json.dumps(records)
     assert "diff --git" not in serialized
     assert "Please review." not in serialized
+
+
+# --- F-4: error_message populated and sanitized on failure paths --------
+
+
+def test_sanitize_error_message_bounds_and_scrubs() -> None:
+    from app.observability import sanitize_error_message
+
+    secret = "test-only-secret-value-123"
+    raw = f"failed with {secret} at https://user:{secret}@host/x {'y' * 5000}"
+    cleaned = sanitize_error_message(raw, [secret])
+
+    assert secret not in cleaned
+    assert "***@host" in cleaned
+    assert len(cleaned) <= 500
+    assert sanitize_error_message(None) == ""
+
+
+def test_publisher_failed_log_carries_sanitized_error_message(
+    caplog: pytest.LogCaptureFixture,
+    json_records: list[dict[str, Any]],
+) -> None:
+    """F-4: a real publish failure logs ``error_message`` free of the PAT."""
+    from app.github import GitHubAuthError
+
+    pat = "test-only-publisher-pat-value-456"
+    settings = load_settings({"GITHUB_PAT": pat, "ALLOWLIST_REPOS": REPO})
+    # The PAT is embedded in the provider error text to prove it is scrubbed.
+    leaky = GitHubAuthError(f"401 from api with token={pat}")
+
+    class _Github:
+        async def get_pull_request(self, repo: str, pr: int) -> Any:
+            raise leaky
+
+        async def get_authenticated_user(self) -> str:  # pragma: no cover
+            raise AssertionError
+
+        async def list_reviews(self, repo: str, pr: int) -> Any:  # pragma: no cover
+            return []
+
+        async def get_review(self, repo: str, pr: int, review_id: int) -> Any:  # pragma: no cover
+            return None
+
+        async def create_review(self, *args: Any, **kwargs: Any) -> Any:  # pragma: no cover
+            raise AssertionError
+
+    payload = payload_with_findings([finding(message="ok")])
+    payload.update(
+        {
+            "repo": REPO,
+            "pr_number": PR_NUMBER,
+            "head_sha": HEAD_SHA,
+            "summary": "fine",
+        }
+    )
+    request = PublicationRequest(
+        repo_full_name=REPO,
+        pr_number=PR_NUMBER,
+        head_sha=HEAD_SHA,
+        review=ReviewJson.model_validate(payload),
+        diff=diff_text(),
+        started_at=datetime.now(UTC) - timedelta(minutes=1),
+        run_id=uuid4(),
+    )
+
+    caplog.set_level(logging.WARNING, logger="app.publisher")
+    result = asyncio.run(Publisher(settings, _Github()).publish(request))
+
+    assert result.status.value == "failed"
+    failed = [r for r in json_records if r["message"].startswith("publication_failed")]
+    assert failed, "no publication_failed log line"
+    record = failed[0]
+    assert record["error_code"] == "auth_failed"
+    assert record.get("error_message"), "error_message must be populated"
+    assert pat not in json.dumps(record)
+    assert pat not in caplog.text
+
+
+def test_publisher_response_error_text_is_scrubbed_by_secret_values(
+    caplog: pytest.LogCaptureFixture,
+    json_records: list[dict[str, Any]],
+) -> None:
+    """F-4a isolation: ``Publisher._secret_values`` is the only scrub on this path.
+
+    ``GitHubResponseError`` takes the ``message=str(exc)`` branch of
+    ``_github_failure`` (``publisher.py:638``), so the provider text reaches
+    ``_safe_error``. Unlike the executor/worker paths, nothing upstream has
+    sanitized it: replacing ``_secret_values()`` with ``()`` must make this
+    test fail. The auth branch is deliberately not used — it passes only the
+    fixed code and would stay green under that mutation (D-149).
+    """
+    from app.github import GitHubResponseError
+
+    pat = "test-only-response-error-pat-1357"
+
+    class _LeakyResponseError(GitHubResponseError):
+        """A response error whose ``str()`` carries an untrusted upstream body.
+
+        GitHub's own errors keep only a stable code, but a provider body can
+        contain a token or URL credentials; the publisher must scrub any text
+        it is handed, never trust the exception string.
+        """
+
+        def __init__(self, text: str) -> None:
+            super().__init__("github_bad_response")
+            self.args = (text,)
+
+    settings = load_settings({"GITHUB_PAT": pat, "ALLOWLIST_REPOS": REPO})
+    leaky = _LeakyResponseError(f"upstream rejected token={pat} for branch main")
+
+    class _Github:
+        async def get_pull_request(self, repo: str, pr: int) -> Any:
+            raise leaky
+
+        async def get_authenticated_user(self) -> str:  # pragma: no cover
+            raise AssertionError
+
+        async def list_reviews(self, repo: str, pr: int) -> Any:  # pragma: no cover
+            return []
+
+        async def get_review(self, repo: str, pr: int, review_id: int) -> Any:  # pragma: no cover
+            return None
+
+        async def create_review(self, *args: Any, **kwargs: Any) -> Any:  # pragma: no cover
+            raise AssertionError
+
+    payload = payload_with_findings([finding(message="ok")])
+    payload.update(
+        {
+            "repo": REPO,
+            "pr_number": PR_NUMBER,
+            "head_sha": HEAD_SHA,
+            "summary": "fine",
+        }
+    )
+    request = PublicationRequest(
+        repo_full_name=REPO,
+        pr_number=PR_NUMBER,
+        head_sha=HEAD_SHA,
+        review=ReviewJson.model_validate(payload),
+        diff=diff_text(),
+        started_at=datetime.now(UTC) - timedelta(minutes=1),
+        run_id=uuid4(),
+    )
+
+    caplog.set_level(logging.WARNING, logger="app.publisher")
+    result = asyncio.run(Publisher(settings, _Github()).publish(request))
+
+    assert result.status.value == "failed"
+    assert result.reason == "github_bad_response"
+    failed = [r for r in json_records if r["message"].startswith("publication_failed")]
+    assert failed, "no publication_failed log line"
+    record = failed[0]
+    assert record["error_code"] == "github_bad_response"
+    assert record.get("error_message"), "error_message must be populated"
+    assert "***" in record["error_message"]
+    assert pat not in json.dumps(record)
+    assert pat not in caplog.text
+
+
+def test_executor_failed_log_carries_sanitized_error_message(
+    tmp_path: Path,
+    json_records: list[dict[str, Any]],
+) -> None:
+    """F-4: an executor failure logs ``error_message`` with no provider key."""
+    import asyncio as _asyncio
+
+    from app.executor import ReviewExecutor
+
+    provider_key = "test-only-provider-key-789"
+    settings = load_settings(
+        {
+            "ALLOWLIST_REPOS": REPO,
+            "RUN_ROOT": str(tmp_path / "runs"),
+            "ALFAGEN_API_KEY": provider_key,
+        }
+    )
+
+    class _Runner:
+        async def run(self, request: Any) -> RunnerResult:
+            raise RuntimeError(f"provider rejected key {provider_key}")
+
+    executor = ReviewExecutor(settings, _Runner(), None, artifact_dir=tmp_path / "a")
+    context = _executor_context(tmp_path)
+    # A runner raising turns into a fail-closed result via the worker, not the
+    # executor; so a missing diff exercises the executor's own ``_failed`` log.
+    (context.paths.input_dir / "diff.patch").unlink()
+
+    result = _asyncio.run(executor.execute(context))
+
+    assert result.status.value == "failed"
+    failed = [r for r in json_records if r["message"].startswith("executor_failed")]
+    assert failed, "no executor_failed log line"
+    record = failed[0]
+    assert record["error_code"] == "review_diff_missing"
+    assert record["error_message"] == "diff.patch is missing from the prepared input"
+    assert provider_key not in json.dumps(record)
+
+
+def test_worker_failed_log_carries_sanitized_error_message(
+    postgres_database: Any,
+    tmp_path: Path,
+    json_records: list[dict[str, Any]],
+) -> None:
+    """F-4: a worker terminal failure logs ``error_message`` without the PAT."""
+    from app.db import create_engine, create_session_factory
+    from app.github import GitHubAuthError
+    from app.worker import Worker
+
+    from tests.test_worker import FakeCheckout, FakeGitHub, _insert_job, _pr
+    from tests.test_worker import _settings as worker_settings
+
+    pat = "test-only-worker-pat-value-999"
+    database_url = postgres_database()
+    settings = worker_settings(database_url, tmp_path, GITHUB_PAT=pat)
+    # Git checkout is not reached: GitHub returns an auth failure first.
+    github = FakeGitHub(pr=_pr(), error=GitHubAuthError(f"401 token={pat}"))
+    checkout = FakeCheckout(tmp_path)
+    _insert_job(database_url)
+
+    async def scenario() -> Any:
+        engine = create_engine(settings)
+        try:
+            factory = create_session_factory(engine)
+            worker = Worker(factory, settings, github=github, checkout=checkout)
+            return await worker.process_next()
+        finally:
+            await engine.dispose()
+
+    result = asyncio.run(scenario())
+
+    assert result.outcome.value == "failed"
+    failed = [r for r in json_records if r["message"].startswith("worker_finished")]
+    assert failed, "no terminal worker log line"
+    record = failed[-1]
+    assert record["error_code"] == "auth_failed"
+    assert record.get("error_message"), "error_message must be populated"
+    assert pat not in json.dumps(record)
+
+
+def test_worker_terminal_log_scrubs_provider_key_from_error_message(
+    postgres_database: Any,
+    tmp_path: Path,
+    json_records: list[dict[str, Any]],
+) -> None:
+    """F-4 end-to-end: a secret in the executor's error text is scrubbed.
+
+    Unlike the auth-failure test (where the message is a fixed code), here the
+    raw executor ``error_message`` carries the provider key. The worker must
+    sanitize it before the JSON field; mutating ``sanitize_error_message`` to
+    skip secret replacement makes this fail.
+    """
+    from app.db import create_engine, create_session_factory
+    from app.worker import ExecutionResult, ExecutionStatus, Worker
+
+    from tests.test_worker import FakeCheckout, FakeGitHub, FixedExecutor, _insert_job, _pr
+    from tests.test_worker import _settings as worker_settings
+
+    provider_key = "test-only-provider-key-in-error-321"
+    database_url = postgres_database()
+    settings = worker_settings(database_url, tmp_path, ALFAGEN_API_KEY=provider_key)
+    executor = FixedExecutor(
+        ExecutionResult(
+            status=ExecutionStatus.FAILED,
+            reason="runner_error",
+            error_message=f"provider rejected key {provider_key}",
+            dead_letter=True,
+        )
+    )
+    _insert_job(database_url)
+
+    async def scenario() -> Any:
+        engine = create_engine(settings)
+        try:
+            factory = create_session_factory(engine)
+            worker = Worker(
+                factory,
+                settings,
+                github=FakeGitHub(pr=_pr()),
+                checkout=FakeCheckout(tmp_path),
+                executor=executor,
+            )
+            return await worker.process_next()
+        finally:
+            await engine.dispose()
+
+    result = asyncio.run(scenario())
+
+    assert result.outcome.value == "failed"
+    terminal = [r for r in json_records if r["message"].startswith("worker_run_finished")]
+    assert terminal, "no terminal run log line"
+    record = terminal[-1]
+    assert record["error_code"] == "runner_error"
+    assert record.get("error_message")
+    assert provider_key not in json.dumps(record)
+    assert "***" in record["error_message"]
+
+
+def test_executor_publication_failed_scrubs_provider_key_in_error_field(
+    tmp_path: Path,
+    json_records: list[dict[str, Any]],
+) -> None:
+    """F-4 isolation: the executor's field-level scrub is the only defence here.
+
+    A publisher result carries the provider key inside ``error_message`` (the
+    executor never persists it, only logs it). Removing the secret loop in
+    ``sanitize_error_message`` makes this fail, so the target path — not a
+    neighbouring ``_sanitize`` — is what is verified (D-149).
+    """
+    from app.executor import ReviewExecutor
+    from app.publisher import PublicationResult, PublicationStatus
+
+    from tests.review_helpers import valid_response
+    from tests.test_executor import _context, _runner_ok
+
+    provider_key = "test-only-provider-key-in-pub-error-654"
+
+    class _Publisher:
+        async def publish(self, request: Any) -> PublicationResult:
+            return PublicationResult(
+                status=PublicationStatus.FAILED,
+                reason="github_unavailable",
+                error_message=f"provider unavailable: key={provider_key}",
+            )
+
+    class _Runner:
+        async def run(self, request: Any) -> RunnerResult:
+            return _runner_ok(valid_response())
+
+    settings = load_settings(
+        {
+            "ALLOWLIST_REPOS": REPO,
+            "RUN_ROOT": str(tmp_path / "runs"),
+            "ALFAGEN_API_KEY": provider_key,
+        }
+    )
+    executor = ReviewExecutor(
+        settings, _Runner(), _Publisher(), artifact_dir=tmp_path / "artifacts"
+    )
+
+    result = asyncio.run(executor.execute(_context(tmp_path)))
+
+    assert result.status.value == "failed"
+    failed = [r for r in json_records if r["message"].startswith("executor_publication_failed")]
+    assert failed, "no executor_publication_failed log line"
+    record = failed[-1]
+    assert record["error_code"] == "github_unavailable"
+    assert record.get("error_message")
+    assert provider_key not in json.dumps(record)
+    assert "***" in record["error_message"]

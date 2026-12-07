@@ -26,8 +26,9 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import sys
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
 from typing import Final, Literal, TextIO
 from uuid import UUID
@@ -46,6 +47,7 @@ OBSERVABILITY_EXTRA: Final[str] = "observability"
 _HANDLER_MARKER: Final[str] = "_reviewer_observability_handler"
 _MAX_FIELD_CHARS: Final[int] = 500
 _MAX_EXCEPTION_CHARS: Final[int] = 2000
+_URL_CREDENTIALS_RE: Final[re.Pattern[str]] = re.compile(r"(?i)(://)[^/@\s]+@")
 
 # spec §12.1 fields plus a few stable operational identifiers. No free-form
 # text field is allowed: a caller cannot smuggle diff/body/PII into the JSON.
@@ -199,6 +201,23 @@ def configure_logging(
     root.setLevel(level)
 
 
+def sanitize_error_message(message: object, secrets: Iterable[str] = ()) -> str:
+    """Bound and credential-scrub an error message before it becomes a field.
+
+    spec §12.1: ``error_message`` is sanitized and ≤ 500 chars. The same rules
+    as checkout/git errors apply here, so a DSN password, a PAT embedded in an
+    API error or a ``user:token@host`` URL can never reach the JSON object.
+    ``secrets`` are the configured secret values; they are replaced, never
+    logged. An empty message yields an empty string, not ``"None"``.
+    """
+    text = " ".join(str(message).split()) if message is not None else ""
+    for secret in secrets:
+        if secret:
+            text = text.replace(secret, "***")
+    text = _URL_CREDENTIALS_RE.sub(r"\1***@", text)
+    return text[:_MAX_FIELD_CHARS]
+
+
 def log_event(
     logger: logging.Logger,
     level: int,
@@ -243,5 +262,6 @@ __all__ = [
     "configure_logging_from_env",
     "current_service",
     "log_event",
+    "sanitize_error_message",
     "set_service",
 ]

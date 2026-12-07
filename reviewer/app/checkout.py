@@ -733,6 +733,15 @@ def _chmod_no_write(path: Path) -> None:
         )
 
 
+def remove_tree(path: Path) -> None:
+    """Delete a tree, including a read-only one, without following links.
+
+    Public because the sweeper purges expired debug artifacts with the same
+    safety rules (symlinks unlinked, never their targets).
+    """
+    _remove_tree(path)
+
+
 def _remove_tree(path: Path) -> None:
     """Delete a tree even when read-only bits were applied, without following links."""
     if path.is_symlink():
@@ -795,5 +804,6 @@ __all__ = [
     "RunPaths",
     "classify_git_failure",
     "github_remote_url",
+    "remove_tree",
     "sanitize_message",
 ]

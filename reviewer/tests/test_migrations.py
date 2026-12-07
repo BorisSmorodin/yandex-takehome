@@ -7,6 +7,7 @@ from alembic.autogenerate import compare_metadata
 from alembic.runtime.migration import MigrationContext
 from app.migrations import downgrade, head_revision, upgrade
 from app.models import Base
+from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
@@ -499,3 +500,129 @@ def test_downgrade_and_upgrade_round_trip(postgres_database: DatabaseFactory) ->
         )
     }
     assert {"jobs", "runs", "webhook_deliveries", "poll_cursors", "pr_locks"} <= tables
+
+
+RETENTION_INDEXES = {
+    "ix_jobs_finished_at": ("jobs", "finished_at"),
+    "ix_runs_finished_at": ("runs", "finished_at"),
+    "ix_webhook_deliveries_received_at": ("webhook_deliveries", "received_at"),
+}
+
+
+def _indexes_for_tables(url: str, tables: tuple[str, ...]) -> dict[str, str]:
+    rows = fetch_all(
+        url,
+        """
+        SELECT indexname, indexdef FROM pg_indexes
+        WHERE schemaname = 'public' AND tablename = ANY(:tables)
+        """,
+        {"tables": list(tables)},
+    )
+    return {row["indexname"]: row["indexdef"] for row in rows}
+
+
+def test_retention_indexes_exist_after_upgrade(postgres_database: DatabaseFactory) -> None:
+    url = postgres_database()
+
+    indexes = _indexes_for_tables(url, ("jobs", "runs", "webhook_deliveries"))
+
+    for name, (table, column) in RETENTION_INDEXES.items():
+        assert name in indexes, name
+        assert indexes[name] == f"CREATE INDEX {name} ON public.{table} USING btree ({column})"
+
+
+def test_retention_migration_downgrade_and_upgrade_round_trip(
+    postgres_database: DatabaseFactory,
+) -> None:
+    url = postgres_database()
+    assert fetch_scalar(url, "SELECT version_num FROM alembic_version") == head_revision()
+
+    downgrade(url, "0001_initial_schema")
+    indexes = _indexes_for_tables(url, ("jobs", "runs", "webhook_deliveries"))
+    assert RETENTION_INDEXES.keys().isdisjoint(indexes)
+    # 0001 indexes survive: the downgrade only drops the retention indexes.
+    assert "ix_jobs_status_available_at" in indexes
+    assert "ix_runs_status" in indexes
+
+    upgrade(url)
+    indexes = _indexes_for_tables(url, ("jobs", "runs", "webhook_deliveries"))
+    assert set(RETENTION_INDEXES) <= set(indexes)
+    assert fetch_scalar(url, "SELECT version_num FROM alembic_version") == head_revision()
+
+
+def test_retention_migration_is_idempotent_on_existing_indexes(
+    postgres_database: DatabaseFactory,
+) -> None:
+    url = postgres_database(migrate=False)
+    upgrade(url, "0001_initial_schema")
+    # Simulate an operator who created one index by hand before the migration.
+    run(_create_index_by_hand(url, "ix_runs_finished_at", "runs", "finished_at"))
+
+    upgrade(url)
+    upgrade(url)
+
+    indexes = _indexes_for_tables(url, ("jobs", "runs", "webhook_deliveries"))
+    assert set(RETENTION_INDEXES) <= set(indexes)
+
+
+async def _create_index_by_hand(url: str, index_name: str, table: str, column: str) -> None:
+    engine = create_async_engine(url, poolclass=NullPool)
+    try:
+        async with engine.begin() as connection:
+            await connection.execute(
+                text(f"CREATE INDEX IF NOT EXISTS {index_name} ON {table} ({column})")
+            )
+    finally:
+        await engine.dispose()
+
+
+async def _drop_index_if_present(url: str, index_name: str) -> None:
+    engine = create_async_engine(url, poolclass=NullPool)
+    try:
+        async with engine.begin() as connection:
+            await connection.execute(text(f"DROP INDEX IF EXISTS {index_name}"))
+    finally:
+        await engine.dispose()
+
+
+def test_retention_migration_downgrade_tolerates_missing_indexes(
+    postgres_database: DatabaseFactory,
+) -> None:
+    """``downgrade`` uses ``IF EXISTS``: a missing index must not break it.
+
+    An interrupted upgrade or a manual ``DROP INDEX`` can leave the table
+    without one retention index while ``alembic_version`` still says 0002.
+    Downgrading then must not raise ``UndefinedObject``; both plain and mixed
+    (one index already gone) states are covered.
+    """
+    url = postgres_database()
+    assert fetch_scalar(url, "SELECT version_num FROM alembic_version") == head_revision()
+
+    # Drop one index and re-run downgrade: the missing index is skipped.
+    run(_drop_index_if_present(url, "ix_runs_finished_at"))
+    downgrade(url, "0001_initial_schema")
+    indexes = _indexes_for_tables(url, ("jobs", "runs", "webhook_deliveries"))
+    assert RETENTION_INDEXES.keys().isdisjoint(indexes)
+
+    # Idempotent on a second downgrade to the same revision (no indexes left).
+    downgrade(url, "0001_initial_schema")
+    assert fetch_scalar(url, "SELECT version_num FROM alembic_version") == "0001_initial_schema"
+
+    upgrade(url)
+    indexes = _indexes_for_tables(url, ("jobs", "runs", "webhook_deliveries"))
+    assert set(RETENTION_INDEXES) <= set(indexes)
+
+
+def test_retention_migration_downgrade_with_all_indexes_missing(
+    postgres_database: DatabaseFactory,
+) -> None:
+    url = postgres_database()
+    for index_name in RETENTION_INDEXES:
+        run(_drop_index_if_present(url, index_name))
+
+    downgrade(url, "0001_initial_schema")
+
+    indexes = _indexes_for_tables(url, ("jobs", "runs", "webhook_deliveries"))
+    assert RETENTION_INDEXES.keys().isdisjoint(indexes)
+    assert "ix_jobs_status_available_at" in indexes
+    assert fetch_scalar(url, "SELECT version_num FROM alembic_version") == "0001_initial_schema"

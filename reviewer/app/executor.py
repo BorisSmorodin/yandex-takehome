@@ -38,7 +38,7 @@ from typing import Any, Final, Protocol
 from app.config import Settings
 from app.diff_paths import changed_paths_from_diff
 from app.metrics import inc_counter, observe_histogram
-from app.observability import APP_VERSION, SPEC_VERSION, log_event
+from app.observability import APP_VERSION, SPEC_VERSION, log_event, sanitize_error_message
 from app.output_safety import OutputSafety
 from app.publisher import (
     PublicationRequest,
@@ -529,6 +529,7 @@ class ReviewExecutor:
             status="failed",
             stage="validation_failed",
             error_code=code,
+            error_message=self._safe_error(description or code),
         )
         return ExecutionResult(
             status=ExecutionStatus.FAILED,
@@ -763,6 +764,7 @@ class ReviewExecutor:
             status="failed",
             stage="publication_failed",
             error_code=reason,
+            error_message=self._safe_error(publication.error_message or reason),
             publication_attempts=publication_attempts,
             publication_ms=publication_ms,
             wall_time_ms=_elapsed_ms(started),
@@ -801,6 +803,7 @@ class ReviewExecutor:
             status="failed",
             stage="executor_failed",
             error_code=reason,
+            error_message=self._safe_error(message),
         )
         return ExecutionResult(
             status=ExecutionStatus.FAILED,
@@ -945,6 +948,22 @@ class ReviewExecutor:
                 redacted_count=redacted_count,
             )
         return path
+
+    def _secret_values(self) -> tuple[str, ...]:
+        """Configured secret values, used only to scrub error log fields."""
+        values: list[str] = []
+        for secret in (self._settings.github_pat, self._settings.alfagen_api_key):
+            if secret is None:
+                continue
+            value = secret.get_secret_value()
+            if value:
+                values.append(value)
+        return tuple(values)
+
+    def _safe_error(self, message: str | None) -> str | None:
+        if message is None:
+            return None
+        return sanitize_error_message(message, self._secret_values())
 
     def _now(self) -> datetime:
         value = self._clock()

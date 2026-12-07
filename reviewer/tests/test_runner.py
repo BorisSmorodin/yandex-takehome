@@ -11,7 +11,7 @@ from uuid import uuid4
 import pytest
 from app.checkout import RunPaths
 from app.config import Settings, load_settings
-from app.docker_client import DockerClientError
+from app.docker_client import DockerClientError, DockerNetworkConfigError
 from app.jsonl import RunnerErrorKind
 from app.runner import (
     B_CA_TARGET,
@@ -686,6 +686,27 @@ def test_network_failure_fails_closed_before_create(tmp_path: Path) -> None:
     assert result.error_code == "runner_network_unavailable"
     assert result.error_kind is RunnerErrorKind.DOCKER
     assert result.retryable is True
+    assert fake.created == 0
+
+
+def test_insecure_provider_network_fails_closed_without_retry(tmp_path: Path) -> None:
+    """A non-internal provider network is a config error, not a transient one.
+
+    F-1: ``ensure_network`` raises ``DockerNetworkConfigError`` when the network
+    has unbounded egress. The runner must stop before create and never retry
+    (a retry would reuse the same unsafe network).
+    """
+    settings = _settings(tmp_path, _make_config(tmp_path))
+    request = _request(tmp_path)
+    fake = FakeDockerClient(
+        network_error=DockerNetworkConfigError("network 'reviewer-provider' is not internal")
+    )
+
+    result = _run(settings, fake, request)
+
+    assert result.error_code == "runner_network_insecure"
+    assert result.error_kind is RunnerErrorKind.CONFIG
+    assert result.retryable is False
     assert fake.created == 0
 
 

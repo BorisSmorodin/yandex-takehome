@@ -39,6 +39,8 @@ class RunnerErrorKind(StrEnum):
     CONFIG = "config"
     CANCELLED = "cancelled"
     INTERNAL = "internal"
+    # B used a tool outside the product allowlist; the run fails closed (T-12).
+    SECURITY = "security"
 
 
 @dataclass(frozen=True)
@@ -253,6 +255,13 @@ def parse_jsonl(lines: Iterable[str]) -> ParsedJsonl:
                 builder.add_text(event, part)
         elif event_type == "tool_use":
             if part is None:
+                # Fail closed (D-154): a ``tool_use`` event without ``part``
+                # still used a tool, the parser just cannot name it. The event
+                # is counted (so ``audit_tool_use`` sees ``tool_use`` > named
+                # tools and reports ``<unnamed>``) and the line is kept as
+                # malformed for observability. Dropping the count here would
+                # let an unaudited tool use slip past the allowlist.
+                builder.tool_use += 1
                 builder.mark_malformed(line_number)
             else:
                 builder.add_tool(event, part)

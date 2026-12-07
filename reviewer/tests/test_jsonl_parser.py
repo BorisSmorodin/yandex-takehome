@@ -10,6 +10,7 @@ from app.jsonl import (
     classify_error,
     parse_jsonl,
 )
+from app.tool_policy import UNNAMED_TOOL, audit_tool_use
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "jsonl"
 
@@ -110,6 +111,27 @@ def test_malformed_lines_are_ignored_and_counted() -> None:
     assert parsed.counts.malformed == 3
     assert parsed.counts.unknown == 1
     assert parsed.malformed_line_numbers == (2, 3, 5)
+
+
+def test_tool_use_without_part_is_counted_for_the_audit() -> None:
+    """D-154/T-12 F-1: an unnamed use must reach the allowlist audit.
+
+    A ``tool_use`` event without ``part`` used a tool the parser cannot name.
+    The event is still counted as ``tool_use`` (and kept as malformed for
+    observability), so ``audit_tool_use(named, count)`` reports ``<unnamed>``
+    and the runner fails closed. Dropping the count here was a fail-open.
+    """
+    parsed = parse_jsonl(
+        [
+            json.dumps({"type": "tool_use"}),
+            json.dumps({"type": "text", "part": {"text": "review"}}),
+        ]
+    )
+
+    assert parsed.counts.tool_use == 1
+    assert parsed.tool_names == ()
+    assert parsed.counts.malformed == 1
+    assert audit_tool_use(parsed.tool_names, parsed.counts.tool_use) == (UNNAMED_TOOL,)
 
 
 def test_blank_lines_are_ignored() -> None:

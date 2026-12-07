@@ -52,6 +52,7 @@ from app.docker_client import (
     DockerClientError,
     DockerContainer,
     DockerImageMissingError,
+    DockerNetworkConfigError,
     DockerSdkClient,
 )
 from app.jsonl import (
@@ -61,7 +62,8 @@ from app.jsonl import (
     parse_jsonl,
 )
 from app.metrics import inc_counter, observe_histogram
-from app.observability import log_event
+from app.observability import log_event, sanitize_error_message
+from app.tool_policy import FORBIDDEN_TOOL_ERROR_CODE, audit_tool_use
 
 logger = logging.getLogger(__name__)
 
@@ -225,6 +227,18 @@ class OpenCodeRunner:
             await asyncio.to_thread(
                 client.ensure_network,
                 self._settings.b_provider_network,
+            )
+        except DockerNetworkConfigError as exc:
+            # The provider network exists/created without ``internal``: B would
+            # have unbounded egress. That is a configuration error, not a
+            # transient daemon hiccup, so fail closed without a retry.
+            return self._failure(
+                request,
+                started,
+                "runner_network_insecure",
+                RunnerErrorKind.CONFIG,
+                self._sanitize(str(exc)),
+                retryable=False,
             )
         except DockerClientError as exc:
             return self._failure(
@@ -790,6 +804,40 @@ class OpenCodeRunner:
             peak_memory_mb=usage.peak_memory_mb if usage is not None else None,
         )
 
+        # T-12 runtime tool audit: the deny-all OpenCode permissions are the
+        # first line of defence, this is the second. The check runs before
+        # every other classification so a forbidden tool can never be masked
+        # by a retryable error code (a retry would re-run the same container
+        # configuration and could publish the result later).
+        forbidden = audit_tool_use(parsed.tool_names, parsed.counts.tool_use)
+        if forbidden:
+            log_event(
+                logger,
+                logging.ERROR,
+                "failed",
+                "runner_forbidden_tool run=%s tools=%s container=%s",
+                request.run_id,
+                ",".join(forbidden),
+                container_id,
+                run_id=request.run_id,
+                stage="b_failed",
+                status="failed",
+                error_code=FORBIDDEN_TOOL_ERROR_CODE,
+                reason=FORBIDDEN_TOOL_ERROR_CODE,
+            )
+            return self._finish_build(
+                replace(
+                    base,
+                    error_kind=RunnerErrorKind.SECURITY,
+                    error_code=FORBIDDEN_TOOL_ERROR_CODE,
+                    error_message=self._sanitize(
+                        "B used a tool outside the read-only allowlist: " + ", ".join(forbidden)
+                    ),
+                    retryable=False,
+                ),
+                spec,
+            )
+
         if timed_out:
             return self._finish_build(
                 replace(
@@ -944,6 +992,16 @@ class OpenCodeRunner:
             stage="b_failed",
             error_code=code,
             error_class=kind.value,
+            # Defence in depth (F-4b): ``result.error_message`` already went
+            # through ``self._sanitize`` above with the same secret set, so this
+            # second pass is redundant by construction. It is kept as a cheap
+            # guard so a future ``_failure`` message cannot reach the JSON field
+            # unsanitized; the real scrub is proven in
+            # ``test_publisher_response_error_text_is_scrubbed_by_secret_values``.
+            error_message=sanitize_error_message(
+                result.error_message,
+                self._secret_values(),
+            ),
             reason=code,
         )
         return result
