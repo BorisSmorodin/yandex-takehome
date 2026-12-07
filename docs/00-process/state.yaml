@@ -2,8 +2,8 @@ schema: v1
 project: yandex-takehome
 phase: implement
 status: in_progress
-step: W2_plan
-updated_at: "2026-12-06"
+step: W2_done
+updated_at: "2026-12-07"
 approvals:
   prepare:
     status: approved
@@ -34,7 +34,7 @@ approvals:
     date: "2026-12-02"
     note: Декомпозиция утверждена; W1 T-1…T-10 + T-11 polling; T-10 ждёт реальный PR.
 current_plan: docs/06-implementation/plans/w2-hardening.md
-plan_status: in_progress
+plan_status: done
 artifacts:
   brief: docs/00-process/brief.md
   process: docs/00-process/process.md
@@ -332,4 +332,4 @@ open_questions:
     question: Финальная приёмка W2 — обновить план, проверить AC coverage, закоммитить.
     status: in_progress
     phase: implement
-next: W2_acceptance
+next: W3_decision

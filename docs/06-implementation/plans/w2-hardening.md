@@ -1,10 +1,11 @@
 # План волны/эпика — `w2-hardening`
 
-Статус: in_progress
+Статус: done
 Фаза: `implement`
 Волна/эпик: W2 — hardening and completeness (T-12…T-18)
 Владелец: `planner`
-Текущий исполнитель: `implementer` (T-13 fix round F-1/F-2; T-14 `verified`, D-148)
+Текущий исполнитель: — (W2 закрыт 2026-12-07; следующий шаг — W3/T-19 по решению
+пользователя)
 Дата создания: 2026-12-06
 Последнее обновление: 2026-12-07
 
@@ -30,6 +31,10 @@ W2 считается завершённой, когда T-12…T-18 `verified`,
 подтверждены evidence, runbook описывает запуск/остановку/evidence, JSON-логи
 §12.1 и метрики §12.2 работают, purge работает.
 
+**Статус: W2 закрыт 2026-12-07** — T-12…T-18 все `verified` (D-138/D-148/
+D-149/D-152/D-153/D-155/D-159), 1311 тестов с PostgreSQL (`1 deselected` —
+manual), линтеры/типы/lock зелёные; код закоммичен (`1577966`, `af5a8a6`).
+
 **Входит:** T-12, T-13, T-14, T-15, T-16, T-17, T-18 — ровно в объёме
 `docs/05-decomposition/decomposition.md` §3.3.
 
@@ -42,9 +47,10 @@ W2 считается завершённой, когда T-12…T-18 `verified`,
 - продуктовые изменения вне spec: новые триггеры, UI, пользовательский аудит,
   eval качества, automation note.
 
-Границы изменения поведения: W2 **не меняет** утверждённый spec. Если по ходу
-задачи выясняется, что spec и код расходятся, фиксируется отклонение в §6 и
-предложение в `decision-log.md`; spec молча не переписывается.
+Границы изменения поведения: W2 самspec не переписывает. Если spec и код
+расходятся, отклонение фиксируется в §6 и `decision-log.md`, а правку spec
+выполняет оркестратор отдельно. За W2 такие правки сделаны: §5.4/§6.6/§8.4/§11.3
+под D-144 (D-148) и §12.1 `service=api/worker/poller` (D-152) — вне этого плана.
 
 ## 2. Источники истины
 
@@ -61,7 +67,7 @@ W2 считается завершённой, когда T-12…T-18 `verified`,
   2026-12-02) — §3.3 (T-12…T-18, DoD, тесты, зависимости), §4.1/§4.2
   (трассировка FR/AC → задачи), §5 (порядок и параллельность), §6
   (prerequisites), §7 (риски декомпозиции).
-- **decision log:** `docs/00-process/decision-log.md` — D-129…D-148 (решения
+- **decision log:** `docs/00-process/decision-log.md` — D-129…D-159 (решения
   W2), а также действующие D-079 (Docker socket), D-087, D-088, D-107, D-111,
   D-113, D-122, D-125, D-126, D-127, D-128.
 - **state:** `docs/00-process/state.yaml` (фаза `implement`, step `W2_plan`).
@@ -82,11 +88,11 @@ T-14).
 |---|---|---|---|---|---|
 | 1 | T-15 | Retries, fail closed, DLQ, recovery, статусы run, container GC | T-4, T-6, T-8 (W1 `verified`); внутри W2 — первая | verified | `docs/06-implementation/T-15.md`, `docs/07-verification/T-15.md` (APPROVE, D-138; 956 тестов) |
 | 2 | T-14 | Full output policy (D-144/D-145): структурные блоки + узкий набор императивов | T-8 (W1 `verified`); T-15 (W2) `verified` | verified | `docs/06-implementation/T-14.md`, `docs/07-verification/T-14.md` (verified, D-148; 1083 теста) |
-| 3 | T-13 | Caps из настроек, severity, язык `auto`, empty/partial, readability (fixture-чек-лист, D-135) | T-7, T-8, T-10 (W1 `verified`); T-14 (W2) `verified` | in_progress (fix round F-1/F-2) | `docs/06-implementation/T-13.md`, `docs/07-verification/T-13.md` (NEEDS_WORK; 1120 тестов) |
-| 4 | T-16 | Observability: JSON-логи (default `LOG_FORMAT=json`), события §12.1, `/metrics` с метриками §12.2 | T-1…T-4, T-8 (W1); в W2 — после T-13 | todo | — |
-| 5 | T-12 | Параллельные read-only сабагенты, runtime-аудит tools, write-attempt | T-5, T-6, T-7 (W1); в W2 — после T-16 | todo | — |
-| 6 | T-17 | Retention, purge, индексы, TTL debug-артефактов, runbook | T-2 (W1), T-16 (W2) | todo | — |
-| 7 | T-18 | Security/negative suite: injection, egress, write-attempt, PAT isolation | T-5, T-6, T-8 (W1), T-12, T-14 (W2) | todo | — |
+| 3 | T-13 | Caps из настроек, severity, язык `auto`, empty/partial, readability (fixture-чек-лист, D-135) | T-7, T-8, T-10 (W1 `verified`); T-14 (W2) `verified` | verified | `docs/06-implementation/T-13.md`, `docs/07-verification/T-13.md` (APPROVE, D-149; 1127 тестов) |
+| 4 | T-16 | Observability: JSON-логи (default `LOG_FORMAT=json`), события §12.1, `/metrics` с метриками §12.2 | T-1…T-4, T-8 (W1); T-13 (W2) `verified` | verified | `docs/06-implementation/T-16.md`, `docs/07-verification/T-16.md` (APPROVE, D-152; 1203 теста) |
+| 5 | T-12 | Параллельные read-only сабагенты, runtime-аудит tools, write-attempt | T-5, T-6, T-7 (W1); T-16 (W2) `verified` | verified | `docs/06-implementation/T-12.md`, `docs/07-verification/T-12.md` (APPROVE, D-153; follow-up F-1/F-2 → D-154) |
+| 6 | T-17 | Retention, purge, индексы, TTL debug-артефактов, runbook | T-2 (W1), T-16 (W2) `verified` | verified | `docs/06-implementation/T-17.md`, `docs/07-verification/T-17.md` (APPROVE, D-155; 1265 тестов) |
+| 7 | T-18 | Security/negative suite: injection, egress, write-attempt, PAT isolation | T-5, T-6, T-8 (W1), T-12, T-14 (W2) `verified` | verified | `docs/06-implementation/T-18.md`, `docs/07-verification/T-18.md` (APPROVE, D-159; 1311 тестов) |
 
 Допустимые статусы: `todo`, `in_progress`, `blocked`, `done`, `verified`,
 `skipped` (с причиной).
@@ -168,140 +174,123 @@ hard secrets, PII, external URLs, raw JSON, severity table; подключены
 лог, публикация разрешается. Расхождение spec↔D-144, зафиксированное в D-W2-3,
 закрыто правкой spec (в этом плане spec по-прежнему не правится).
 
-**T-13 — review policy (M). Статус: `in_progress` (fix round, `NEEDS_WORK`).**
-Реализовано и подтверждено verifier-ом (на валидации и в publisher):
-детерминированная `auto`-детекция языка в C по spec §6.4 (Cyrillic ≥20% → `ru`,
-иначе `DEFAULT_REVIEW_LANGUAGE`, включая пустой/цифровой текст; D-130); caps из
-настроек и clamp в `ReviewCaps.from_settings` (D-133); severity-сортировка и
-dedup; truncation (`findings_truncated`/`inline_limit`); summary-only при 0
-findings; `RunContext.review_language` удалён; readability fixture-чек-лист на 5
-dry-run репозиториях (D-135). **1120 passed** с PostgreSQL.
+**T-13 — review policy (M). Статус: `verified` (D-149).**
+Закрыто: детерминированная `auto`-детекция языка в C по spec §6.4 (Cyrillic
+≥20% → `ru`, иначе `DEFAULT_REVIEW_LANGUAGE`, включая пустой/цифровой текст;
+D-130); caps из настроек и clamp в `ReviewCaps.from_settings`, `task.json.caps`
+берётся из clamped caps (D-133/D-149); severity-сортировка и dedup; truncation
+(`findings_truncated`/`inline_limit`); summary-only при 0 findings; удалён
+`RunContext.review_language`; readability fixture-чек-лист на 5 dry-run
+репозиториях (D-135). F-2 закрыт изолирующей мутацией (D-149). **1127 тестов**
+на момент verify.
 
-Открытые findings fix round:
-- **F-1 MINOR** — `task.json.caps` пишется из сырых настроек, а не из clamped
-  `ReviewCaps.from_settings` (`reviewer/app/inputs.py:39-44`,
-  `reviewer/app/config.py:112-116`): при `MAX_FINDINGS=100` B видит 100, C
-  применяет 40 → контракт spec §5.8 неточен. Фикс: clamped caps в `task.json`;
-- **F-2 MINOR** — тест-гап publisher-guard по числовым caps
-  (`reviewer/app/publisher.py:306,330`): мутации порогов не роняют тесты; фикс —
-  тесты publisher с заниженными `MAX_FINDINGS`/`MAX_INLINE_FINDINGS`;
-- **F-3/F-4 NIT** — арифметика evidence в `T-13.md` (baseline T-14 = 1083,
-  D-148) и PR-текст сценария readability.
+**T-16 — observability (M). Статус: `verified` (D-152).**
+Закрыто: JSON-логи — default `LOG_FORMAT=json` (`text` — dev-опция), с
+allowlist-изоляцией полей (нет body/diff/секретов/PII); канонические имена
+событий spec §12.1 в `event`, текстовые имена в `message`;
+`service=api/worker/poller` (spec §12.1); поля `queue_wait_ms`/`app_version`/
+`spec_version`/`dropped_findings`/`redacted_count`/`publication_attempts` — в
+логах/метриках без новых колонок `runs` (D-134); `cpu_ms`/`peak_memory_mb`
+заполняются. `GET /metrics` (internal-only) отдаёт **все 18 метрик §12.2**:
+counters (`webhook_total`, `poll_total`, `jobs_total`, `runs_total`,
+`publication_total`, `retries_total`, `repair_total`, `duplicates_total`,
+`redactions_total`, `blocked_total`), histograms (`run_duration_seconds`,
+`queue_wait_seconds`, `opencode_duration_seconds`, `publication_duration_seconds`),
+gauges (`queue_depth`, `active_runs`, `oldest_queued_age_seconds`,
+`disk_free_bytes`). `poll_total` проверен через реальный `poll_once`, histograms
+— с наблюдениями (D-152). **1203 теста** на момент verify.
 
-**T-16 — observability (M).**
-Готово: `/healthz` и `/readyz` (`reviewer/app/health.py`,
-`reviewer/app/main.py:51-75`), осмысленные plain-text логи этапов.
-Не хватает:
-- JSON-формата логов: default `LOG_FORMAT=json` (spec §12.1 требует структурные
-  JSON-логи в stdout), `text` — dev-опция (D-131);
-- канонических имён событий spec §12.1 в поле `event`; текущие текстовые имена
-  остаются содержимым поля `message` (D-131);
-- `GET /metrics` (Prometheus text) на внутренней сети (spec §12.2 называет его
-  optional; делаем);
-- полей `queue_wait_ms`, `app_version`, `spec_version`, `dropped_findings`,
-  `redacted_count`, `publication_attempts` — только в логи и метрики, новых
-  колонок в `runs` нет (D-134). Колонки `cpu_ms`/`peak_memory_mb` есть в схеме
-  (`reviewer/app/models.py:267-268`), но не пишутся — их нужно заполнять.
+**T-12 — параллельные read-only сабагенты (M). Статус: `verified` (D-153).**
+Закрыто: три сабагента и primary настроены (`reviewer/agent/agents/*.md`,
+`reviewer/agent/opencode.jsonc`); runtime-аудит `tool_names` по
+`ALLOWED_TOOLS = {read, grep, glob, subagent, skill}`, сверяемому с
+`opencode.jsonc`, выполняется в `_build_result` до классификаций; forbidden tool →
+`RunnerErrorKind.SECURITY` / `runner_forbidden_tool` / `retryable=False`;
+детерминизм агрегации `severity→path→line→id`; write-attempt → fail closed
+(AC-26 host+live, `:ro` → `Read-only file system`). **1233 теста** на момент
+verify. Follow-up: F-1 (fail-open `tool_use` без `part`) закрыт в T-18; F-2
+(повторяемый тест параллельности) → **B-W2-10** (D-154).
 
-**Обязательный набор метрик spec §12.2** (весь список — DoD T-16,
-`/metrics` — способ экспорта):
+**T-17 — retention, purge, runbook (S). Статус: `verified` (D-155).**
+Закрыто: purge в периодическом sweeper-е батчами по настройкам retention
+(spec §10.6); `poll_cursors` не трогаются; debug-артефакты oldest-first с
+лимитом и TTL 24 ч; миграция `0002_retention_indexes` (индексы
+`finished_at`/`received_at`) идемпотентна на PostgreSQL; purge-этапы изолированы
+try/except; runbook `reviewer/README.md` дополнен (запуск/остановка/конфигурация/
+purge/`--internal`/evidence) и его команды исполняются тестом буквально.
+**1265 тестов** на момент verify.
 
-- counters: `webhook_total{result}`, `poll_total{result}`,
-  `jobs_total{status}`, `runs_total{status}`, `publication_total{result}`,
-  `retries_total{reason}`, `repair_total{result}`, `duplicates_total{kind}`,
-  `redactions_total{kind}`, `blocked_total{reason}`;
-- histograms: `run_duration_seconds`, `queue_wait_seconds`,
-  `opencode_duration_seconds`, `publication_duration_seconds`;
-- gauges: `queue_depth`, `active_runs`, `oldest_queued_age_seconds`,
-  `disk_free_bytes`.
+**T-18 — security/negative suite (M). Статус: `verified` (D-159).**
+Закрыто: synthetic injection через PR-поверхности; egress B —
+`internal=True` + проверка фактического флага + fail-closed на небезопасную
+сеть (D-157); manual-probe реально проходит (`1 passed`) и проверяет отсутствие
+default-route, negative control на non-internal сети воспроизведён (D-158/
+D-159); write-attempt и forbidden-tool в JSONL → fail closed (fail-open
+D-154 закрыт мутацией); inspect B без `GITHUB_PAT`/`DATABASE_URL`. AC-16/AC-18/
+AC-19/AC-26 подтверждены. **1311 тестов** — итог W2.
 
-Метки (`{result}`, `{status}`, `{reason}`, `{kind}`) берутся из фактических
-значений кода; добавление новых метрик вне списка §12.2 — только через §6.
-
-**T-12 — параллельные read-only сабагенты (M).**
-Готово: три сабагента и primary настроены
-(`reviewer/agent/agents/*.md`, `reviewer/agent/opencode.jsonc:58-79`), покрыты
-тестами (`reviewer/tests/test_agent_config.py:94-158`,
-`reviewer/tests/test_b_container.py:691-784`).
-Не хватает:
-- теста параллельного запуска трёх сабагентов в одном B;
-- теста детерминизма: повторный прогон даёт тот же порядок/тот же hash;
-- runtime-аудита списка `tool_names` — runner только логирует их
-  (`reviewer/app/runner.py:834-852`), allowlist не проверяется;
-- e2e-проверки «write-attempt → fail closed» (AC-26).
-
-**T-17 — retention, purge, runbook (S).**
-Готово: настройки retention (`reviewer/app/config.py:155-159`).
-Не хватает:
-- purge job по настройкам (spec §10.6);
-- индексов `finished_at`/`received_at` (нужна Alembic-миграция);
-- TTL debug-артефактов 24 ч;
-- расширения runbook `reviewer/README.md`.
-
-**T-18 — security/negative suite (M).**
-Готово: negative-тесты no-secrets, agent config, B-контейнера, runner, Compose,
-output safety.
-Не хватает:
-- synthetic injection e2e через все PR-поверхности (title, body, diff, comments,
-  commit message, branch name, README/AGENTS.md);
-- egress-теста B (только provider);
-- теста write-attempt сабагента с fail closed;
-- forbidden-tool в JSONL → fail closed;
-- inspect-проверки «нет PAT в B».
 
 ## 4. Текущий фокус
 
-- **Фокус:** **T-13 — fix round** после verifier-а `NEEDS_WORK` (2 MINOR + 2
-  NIT). Предыдущая задача T-14 **`verified`** (D-148).
-- **Исполнитель:** `implementer` (fix round T-13).
-- **Статус:** `in_progress (fix round F-1/F-2)`. Отчёты:
-  `docs/06-implementation/T-13.md` (реализация), `docs/07-verification/T-13.md`
-  (`NEEDS_WORK`; 1120 passed с PostgreSQL).
-- **Открытые findings T-13, которые закрывает fix round:**
-  - **F-1 MINOR** — `task.json.caps` пишется из сырых настроек, а не из
-    `ReviewCaps.from_settings` (`reviewer/app/inputs.py:39-44`,
-    `reviewer/app/config.py:112-116`): при `MAX_FINDINGS=100` B видит 100, а C
-    применяет 40 → контракт §5.8 неточен. Фикс: брать clamped `caps`;
-  - **F-2 MINOR** — тест-гап publisher-guard по числовым caps
-    (`reviewer/app/publisher.py:306,330`): мутации порогов не роняют тесты;
-    фикс — тесты с заниженными `MAX_FINDINGS`/`MAX_INLINE_FINDINGS`;
-  - **F-3/F-4 NIT** — арифметика evidence в `T-13.md` и PR-текст сценария
-    readability; F-3 не сходится с baseline T-14 = 1083 (D-148).
-- **T-14 закрыт (`verified`, D-148):** политика D-144/D-145 доведена за 6
-  итераций: структурные блоки + узкий набор императивов, документированные FN
-  (включая markdown-префиксы), клауза `, then <глагол>` ловится по whitelist,
-  spec §5.4/§6.6/§8.4/§11.3 приведены к D-144. Принят узкий остаточный FP
-  (глагол-существительное из whitelist) — POS-подгонка противоречила бы D-144.
-  **1083 теста** на момент verify; evidence —
-  `docs/06-implementation/T-14.md`, `docs/07-verification/T-14.md`.
-- **Порядок дальше (D-129):** T-13 → T-16 → T-12 → T-17 → T-18 без смены
-  порядка: отклонение возможно только через §6 и запись в decision log.
-- **Решения, уже снятые для последующих задач:** T-16 идёт с default
-  `LOG_FORMAT=json` и обязательным набором метрик §12.2, поля §12.1 — только в
-  логи/метрики без новых колонок `runs` (D-131/D-134); T-13 readability
-  закрывается fixture-чек-листом на 5 dry-run репозиториях (D-135); отчёты
-  проверки — компактные (§6, D-147).
-- **Параллельно:** нет. Параллелить задачи W2 можно только по §3 с учётом
-  зависимостей и правила «один писатель на артефакт»; T-18 в любом случае
-  выполняется последним.
+- **Фокус:** **W2 закрыт** 2026-12-07. Все задачи T-12…T-18 `verified`
+  (T-15 — D-138, T-14 — D-148, T-13 — D-149, T-16 — D-152, T-12 — D-153,
+  T-17 — D-155, T-18 — D-159).
+- **Исполнитель:** —.
+- **Статус W2:** `done`. Итог: **1311 тестов** с PostgreSQL, `1 deselected`
+  (manual), `ruff`/`format`/`mypy`/`uv lock --check` зелёные.
+- **Коммиты:** `1577966` (T-15/T-14/T-13/T-16), `af5a8a6` (T-12/T-17/T-18).
+  Рабочее дерево — по факту оркестратора; план на код не ссылается как на
+  единственную копию (D-151).
+- **Закрытые задачи (кратко):**
+  - **T-15** (D-138): статусы `validating`/`repairing`/`publishing`
+    (`repairing → running`), периодический sweeper, container GC подтверждён
+    независимым live-probe; `publication_attempts`.
+  - **T-14** (D-148): политика D-144/D-145 за 6 итераций; структурные блоки +
+    узкий набор императивов; FN задокументированы; spec §5.4/§6.6/§8.4/§11.3 →
+    D-144; принят узкий остаточный FP.
+  - **T-13** (D-149): `task.json.caps` из clamped `ReviewCaps.from_settings`;
+    F-2 закрыт изолирующей мутацией; caps/severity/language/empty/partial и
+    readability fixture-чек-лист подтверждены.
+  - **T-16** (D-152): JSON-логи с allowlist-изоляцией, все 18 метрик §12.2,
+    `/metrics` internal-only, `poll_total` через реальный `poll_once`,
+    histograms с наблюдениями.
+  - **T-12** (D-153): `RunnerErrorKind.SECURITY` / `runner_forbidden_tool` /
+    `retryable=False`, `ALLOWED_TOOLS` сверяется с `opencode.jsonc`, аудит в
+    `_build_result`, детерминизм агрегации `severity→path→line→id`; AC-26
+    подтверждён host+live. Follow-up F-1 закрыт в T-18, F-2 → **B-W2-10**.
+  - **T-17** (D-155): purge в периодическом sweeper-е с батчами, `poll_cursors`
+    не трогаются, миграция `0002_retention_indexes` идемпотентна (PG), runbook-
+    команды исполняются тестом.
+  - **T-18** (D-159): egress — `internal=True` + проверка фактического флага +
+    fail-closed на небезопасную сеть; manual-probe реально проходит и проверяет
+    отсутствие default-route; AC-16/AC-18/AC-19/AC-26 подтверждены.
+- **Следующий шаг:** **W3 / T-19** — независимая приёмка spec (исполнитель
+  `verifier`), старт только по отдельному решению пользователя. Условия входа
+  для T-19: закрыть **B-W2-10** (повторяемый тест параллельности сабагентов,
+  follow-up T-12 F-2) либо явно принять её как manual-проверку.
+- **Отложено (не блокирует W2):** `GITHUB_PAT` — долг B-9 (D-126); live-egress
+  в операторском окружении — manual (B-W2-1); повторяемая параллельность —
+  B-W2-10.
+- **Параллельно:** нет.
 
 ## 5. Блокеры и открытые вопросы
 
 | ID | Тип | Описание | Кто решает | Статус |
 |---|---|---|---|---|
-| B-W2-1 | dependency | Live-проверки T-12/T-18 требуют Docker/Compose и pinned OpenCode 2.4.2 в B-образе. Без окружения тесты skip-аются (`reviewer/tests/test_b_container.py:133-141`, `reviewer/tests/conftest.py:51`), и DoD не подтверждается автоматически. Перечень ручных проверок — ниже (GC T-15 уже подтверждён live, D-138) | пользователь/оркестратор | open |
-| B-W2-2 | dependency | T-17 требует изменения схемы: индексы `jobs(finished_at)`, `webhook_deliveries(received_at)` — только через Alembic-миграцию `0002`, с прогоном на PostgreSQL (SQLite-путь не покрывает) | implementer | open |
-| B-W2-3 | risk | Перевод `caplog`-тестов на JSON-поля при default `LOG_FORMAT=json` (D-131): проверки должны смотреть на `level`/`event`/`message`/`run_id`, а не на подстроки форматированной строки; runbook-grep переходит на JSON-поля | implementer | open |
+| B-W2-1 | dependency | ~~Live-проверки T-12/T-18 требуют Docker/Compose и pinned OpenCode 2.4.2~~ — **resolved (D-153/D-159):** структурная и unit-часть закрыты тестами (AC-19/AC-26 host+live, egress `internal=True` + negative control); manual live-проверки задокументированы и помечены `manual`/`skip` с причиной при отсутствии Docker | пользователь/оркестратор | resolved |
+| B-W2-2 | dependency | ~~T-17 требует индексов `finished_at`/`received_at`~~ — **resolved (D-155):** миграция `0002_retention_indexes` применена и идемпотентна (upgrade/downgrade/upgrade на PostgreSQL) | implementer | resolved (D-155) |
+| B-W2-3 | risk | ~~Перевод `caplog`-тестов на JSON-поля при default `LOG_FORMAT=json`~~ — **resolved (D-152):** JSON-логи с allowlist-изоляцией, поведенческие тесты читают `level`/`event`/`message`/`run_id`, а не подстроки | implementer | resolved (D-152) |
 | B-W2-4 | question | ~~Где персистить `redacted_count`, `queue_wait_ms`, `app_version`~~ — **resolved (D-134):** поля §12.1 (`redacted_count`, `dropped_findings`, `publication_attempts`, `queue_wait_ms`, `app_version`, `spec_version`) идут только в логи и метрики; новых колонок в `runs` нет (spec §10.2 их не содержит) | оркестратор + пользователь | resolved (D-134) |
 | B-W2-5 | note | Ротация `GITHUB_PAT` остаётся техническим долгом **B-9** (D-126, D-128). W2 не блокирует, но live-проверки T-18 идут с текущим PAT; контракт D-122 (не печатать/грепать/интерполировать секреты) действует | пользователь | deferred (D-126) |
-| B-W2-6 | dependency | Любой live-прогон B → Alfagen требует операторского CA-бандла `B_CA_CERT_HOST_PATH` / `B_CA_CERT_CONTAINER_PATH` и `containers/compose.ca.yaml` (D-111/D-113) | пользователь/оркестратор | open |
+| B-W2-6 | dependency | ~~Live-прогон B → Alfagen требует CA-бандла~~ — **resolved:** CA-механика реализована в W1 (D-111/D-113); W2 egress-изоляция (`internal=True`, D-157) требует операторского sidecar/proxy для доступа к провайдеру, это эксплуатационная настройка, а не блокер W2 (см. B-W2-9/риски) | пользователь/оркестратор | resolved |
 | B-W2-7 | dependency | ~~Для ручного readability-чек-листа T-13 нужны реальные PR~~ — **resolved (D-135):** чек-лист выполняется на 5 dry-run fixture-репозиториях; живая ручная оценка переносится в T-19 | пользователь | resolved (D-135) |
 | B-W2-8 | risk | ~~Container GC (T-15) требует live-probe на реальном Docker~~ — **resolved (D-138):** live-probe выполнен и подтверждён **независимо** verifier-ом (fresh/active/stale, `removed=1` только для stale); fake-attrs в тестах исправлен. Урок D-138 зафиксирован в decision log | implementer/оркестратор | resolved (D-138) |
 | B-W2-9 | risk accepted | **Остаточный риск prompt injection принят — `accepted`, D-144/D-148.** После 6 итераций семантических маркеров блокируется только структурно объективное + узкий набор императивов (D-145); остальные формы — документированные FN (§3.1). Основная защита — у B **нет инструментов действия, shell/edit и GitHub-токена**, egress только provider; `suspected_injection` — сигнал в лог. Остаточный FP (глагол-существительное из whitelist) принят в D-148. Фиксируется в runbook/README и T-18 negative suite | пользователь/оркестратор | accepted (risk, D-144/D-148) |
+| B-W2-10 | follow-up | **T-12 F-2 (D-154):** параллельность трёх сабагентов подтверждена только live-probe в отчёте, повторяемого теста нет. Не блокирует W2 (T-12 `verified`, D-153), но является **условием входа W3/T-19**: либо добавить повторяемый тест параллельности, либо явно принять как manual-проверку с evidence | implementer/оркестратор (в T-19) | open (→ T-19) |
 
-**Ручные проверки для T-12/T-18, если окружение недоступно (B-W2-1).**
-Эти пункты нельзя закрыть unit-тестами; они помечаются `manual` в evidence и
-подтверждаются только при наличии окружения:
+**Ручные проверки для T-12/T-18 (B-W2-1, `resolved`; live-часть — `manual`).**
+Эти пункты нельзя закрыть unit-тестами; в W2 они подтверждены структурно/unit и
+помечены `manual` в evidence, live-часть подтверждается при наличии окружения:
 
 - T-12: фактический параллельный запуск `review-context`, `review-security`,
   `review-style` в одном B и `git status --porcelain` пуст после прогона;
@@ -313,9 +302,11 @@ output safety.
   forbidden-tool в JSONL → fail closed.
 
 T-15 больше не в списке: live-probe container GC выполнен и подтверждён
-независимо (D-138, B-W2-8 → `resolved`). Readability T-13 в этот список тоже не
-входит: чек-лист выполняется на dry-run fixture-репозиториях (D-135), живая
-оценка — в T-19.
+независимо (D-138). Readability T-13 в этот список тоже не входит (D-135).
+Egress B подтверждён live в T-18 (D-157/D-159): `internal=True`, отсутствие
+default-route, negative control на non-internal сети. Принятые риски:
+**B-W2-9** (prompt injection, D-144/D-148) и **B-W2-10** (повторяемая
+параллельность сабагентов — условие W3/T-19).
 
 **Как закрывать без окружения:** code-level и fixture-level части (парсер
 JSONL, allowlist инструментов, сканер, inspect-структура Compose) покрываются
@@ -325,7 +316,7 @@ JSONL, allowlist инструментов, сканер, inspect-структу�
 ## 6. Отклонения от декомпозиции/spec
 
 Ни одно из перечисленных решений не меняет spec-контракт; они уточняют порядок
-и точки реализации. Все приняты в `decision-log.md` 2026-12-06.
+и точки реализации. Все приняты в `decision-log.md` 2026-12-06…2026-12-07.
 
 | ID | Что изменено | Причина | Решение | Статус |
 |---|---|---|---|---|
@@ -347,6 +338,17 @@ JSONL, allowlist инструментов, сканер, inspect-структу�
 | D-147 | Отчёты проверки ограничиваются актуальным состоянием: длинная история раундов привела к HTTP 413 у verifier-а. Для W2 — компактная сводка (текущий вердикт, открытые findings, evidence), история — в decision log | Инцидент раунда 5 T-14 | D-147 accepted; все последующие отчёты проверки | accepted |
 | D-148 | **T-14 `verified`.** MINOR раунда 5 закрыты: markdown-префиксы (`-`, `>`, `###`, `**`) — документированные FN; продолжение клаузы `, then <directive verb>` / `: <verb>` блокируется по whitelist глаголов; F-17/F-20 в корпус; **spec §5.4/§6.6/§8.4/§11.3 приведены к D-144**. Принятый остаточный FP: глагол-существительное из whitelist (`…, merge conflicts were resolved`) — узкий класс, POS-подгонка противоречила бы D-144. 1083 теста | Implementer итерация 6 + probe оркестратора | D-148 accepted; T-14 `verified`; закрывает D-W2-3 | accepted |
 | D-W2-3 | spec §5.4/§6.6 («C усиливает output scan» при `suspected_injection=true`) расходились с D-144 | Source-of-truth выше decision log (AGENTS §2) | **resolved (D-148):** spec §5.4/§6.6/§8.4/§11.3 приведены к D-144 (флаг — сигнал в лог, без усиления) | resolved (D-148) |
+| D-149 | **T-13 `APPROVE`** (раунд 2): F-1 закрыт — `task.json.caps` = `ReviewCaps.from_settings` (clamped), probe 100→40 / 99999→8000; F-2 закрыт изолирующей мутацией (finding-guard и inline-guard разделены, off-diff строки не дают inline-guard маскировать мутацию). 1127 тестов. Урок: тест, проходящий «через соседний guard», не проверяет целевой путь | Verifier report `docs/07-verification/T-13.md` | D-149 accepted; T-13 `verified` | accepted |
+| D-150 | Verifier T-16 `NEEDS_WORK`: F-1 MAJOR (тест `poll_total` тавтологичен), F-2 MAJOR (histograms `opencode`/`publication` без поведенческого теста), F-3…F-6 (duplicates label, `error_message` без call sites, `service` в spec, `b_started`/`superseded`) | Verifier report `docs/07-verification/T-16.md` | D-150 accepted; T-16 fix round | accepted |
+| D-151 | **Инцидент:** verifier при мутации выполнил `git checkout -- reviewer/app/webhook.py`, откатив незакоммиченные T-16 правки; восстановлено из snapshot, byte-exact. Профилактика: (а) W2-прогресс закоммичен (`1577966`); (б) мутации — только в копии дерева вне репозитория, `git checkout`/`restore` в рабочем дереве запрещены для всех ролей; (в) `git stash` не заменяет копию. Закреплено в `AGENTS.md` §5 | Инцидент T-16 | D-151 accepted; все роли | accepted |
+| D-152 | **T-16 `APPROVE`** (раунд 3): F-1…F-4 закрыты поведенческими тестами и мутациями в копии дерева (`poll_total` через реальный `poll_once`, histograms с наблюдениями, `duplicates_total{review}`, `error_message` санитизирован). spec §12.1 `service` = `api/worker/poller`. 1203 теста | Verifier report `docs/07-verification/T-16.md` | D-152 accepted; T-16 `verified` | accepted |
+| D-153 | **T-12 `APPROVE`** + контракт security-кода: `RunnerErrorKind.SECURITY`, `runner_forbidden_tool`, `retryable=False`; `ALLOWED_TOOLS = {read, grep, glob, subagent, skill}` сверяется с `opencode.jsonc`; аудит в `_build_result` до классификаций; детерминизм `severity→path→line→id`; AC-26 host+live (`:ro` → `Read-only file system`). 1233 теста | Verifier report `docs/07-verification/T-12.md` | D-153 accepted; T-12 `verified` | accepted |
+| D-154 | Приняты два follow-up T-12: **F-1 MINOR** (fail-open: `tool_use` без `part` теряет имя → аудит пропускает; в 2.4.2 недостижим, закрыть в T-18), **F-2 MINOR** (параллельность подтверждена только live-probe, повторяемого теста нет → условие W2/W3 или manual). F-1 закрыт в T-18; F-2 → B-W2-10 | Verifier T-12 F-1/F-2 | D-154 accepted; F-1 → T-18, F-2 → T-19 | accepted |
+| D-155 | **T-17 `APPROVE`** (раунд 2): purge в периодическом sweeper-е с батчами, `poll_cursors` не трогаются, артефакты oldest-first с лимитом; миграция `0002_retention_indexes` идемпотентна (upgrade/downgrade/upgrade на PG); purge-этапы изолированы try/except; runbook-команды исполняются тестом буквально. 1265 тестов | Verifier report `docs/07-verification/T-17.md` | D-155 accepted; T-17 `verified` | accepted |
+| D-156 | Verifier T-18 `NEEDS_WORK`: F-1 MAJOR (egress-allowlist B не реализован — `ensure_network` создаёт обычный `bridge` `internal=false`, manual-тест — заглушка с skip), F-2/F-3 MINOR (succumbed-тест по 8 поверхностям проверяет одну строку; `commit_message` не пишется), F-4/F-5/F-6 — план/счётчик/docstring | Verifier report `docs/07-verification/T-18.md` | D-156 accepted; T-18 fix round | accepted |
+| D-157 | Egress-изоляция B: сеть провайдера создаётся с `internal=True` и проверяется после создания; внешний адрес — только явной настройкой оператора; тест проверяет фактические атрибуты сети (`Internal=true`, driver `bridge`) и что B-спека ссылается только на неё; live-маршрут — manual, но не заглушка | Verifier F-1 T-18; spec §10.1 | D-157 accepted; T-18 | accepted |
+| D-158 | Verifier T-18 раунд 2: F-1/F-2/F-3 закрыты и доказаны мутациями; egress подтверждён live (`--internal` → нет default-route). F-7 MINOR (ложный assert `gateways == []`: `internal`-сеть имеет `IPAM.Config[].Gateway`, но без default-route), F-8 NIT (README без `--internal`) — исправить до verified | Verifier report `docs/07-verification/T-18.md` | D-158 accepted; T-18 fix round 3 | accepted |
+| D-159 | **T-18 `APPROVE`** (раунд 3): egress-изоляция `internal=True` + проверка фактического флага + fail-closed на небезопасную сеть; manual-probe реально проходит (`1 passed`) и проверяет отсутствие default-route; negative control на non-internal сети воспроизведён; fail-open D-154 закрыт мутацией. AC-16/AC-18/AC-19/AC-26 подтверждены. **W2 закрыт: T-12…T-18 `verified`, 1311 тестов** | Verifier report `docs/07-verification/T-18.md` | D-159 accepted; T-18 `verified`; W2 `done` | accepted |
 
 Других отклонений от декомпозиции/spec нет. Ранее предлагавшиеся D-W2-1
 (персистенс полей §12.1) и D-W2-2 (readability на живых PR) закрыты решениями
@@ -354,23 +356,28 @@ JSONL, allowlist инструментов, сканер, inspect-структу�
 
 ## 7. Evidence
 
-Для T-15 и T-14 evidence полное (`APPROVE`/`verified`), для T-13 — первое
-приближение (`NEEDS_WORK`). Для остальных задач указано ожидаемое evidence;
-значения заполняются по факту и не подменяются обещаниями.
+Все задачи T-12…T-18 закрыты (`verified`); evidence полное. Итог W2 —
+**1311 тестов** с PostgreSQL, `1 deselected` (manual), `ruff`/`format`/`mypy`/
+`uv lock --check` зелёные.
 
-| Задача | Ожидаемое evidence | Ссылка (после выполнения) |
+| Задача | Evidence | Ссылка |
 |---|---|---|
-| T-15 | **Проверено (`APPROVE`, D-138, раунд 2):** отчёт реализации (стадии через `stage_reporter`, периодический sweeper, `publication_attempts`) + отчёт проверки двух раундов. F-1…F-6 закрыты: container GC читает `attrs["Config"]["Labels"]` и **подтверждён независимым live-probe** (fresh/active/stale, `removed=1` только stale); фейк F-2 исправлен и доказан мутацией; `repairing → running` (F-3). **956 passed** с PostgreSQL | `docs/06-implementation/T-15.md`, `docs/07-verification/T-15.md` |
-| T-14 | **Проверено (`verified`, D-148):** структурные блоки (synthetic PAT/PEM/AWS/ALFAGEN key; email/phone/`tel:` → `[REDACTED]` + `redacted_count`; external URL, raw JSON, severity table, shell-блок, automation note) + узкий набор D-145; документированные FN (§3.1, включая markdown-префиксы); `suspected_injection=true` → публикация разрешена + security event; **1083 теста**. Отчеты: `docs/06-implementation/T-14.md`, `docs/07-verification/T-14.md` | `docs/06-implementation/T-14.md`, `docs/07-verification/T-14.md` |
-| T-13 | **В работе (fix round, `NEEDS_WORK`):** caps из env/clamp, severity-sort/dedup, truncation, ru/en `auto`, empty/partial, удаление `RunContext.review_language`, readability fixture-чек-лист (D-135); открыты F-1 (`task.json.caps` без clamp), F-2 (тест-гап publisher-guard), F-3/F-4 NIT. **1120 passed** с PostgreSQL | `docs/06-implementation/T-13.md`, `docs/07-verification/T-13.md` |
-| T-16 | Sample **JSON-лог** с полями spec §12.1 (`event`/`message`/`run_id`/`queue_wait_ms`/`app_version`/`spec_version`/`redacted_count`/`dropped_findings`/`publication_attempts`, без body/diff); вывод `GET /metrics` со **всеми** counters/histograms/gauges spec §12.2; reconstruction-report по `run_id` (AC-25); `/healthz`//`readyz`; проверка verifier | `docs/06-implementation/T-16.md`, `docs/07-verification/T-16.md` |
-| T-12 | JSONL/логи параллельного запуска; `git status` до/после; repeated output hash; runtime-аудит `tool_names`; AC-26 report; проверка verifier | `docs/06-implementation/T-12.md`, `docs/07-verification/T-12.md` |
-| T-17 | Purge-логи и границы retention; Alembic-миграция индексов + прогон на PostgreSQL; TTL debug-артефактов; runbook (запуск/остановка/evidence); проверка verifier | `docs/06-implementation/T-17.md`, `docs/07-verification/T-17.md` |
-| T-18 | Security-test report: synthetic injection, egress, write-attempt, forbidden-tool → fail closed, B-inspect без PAT; повторяемость negative-тестов; проверка verifier | `docs/06-implementation/T-18.md`, `docs/07-verification/T-18.md` |
+| T-15 | **`verified`** (D-138, раунд 2): статусы `validating`/`repairing`/`publishing` (+ `repairing → running`), периодический sweeper, container GC подтверждён независимым live-probe (fresh/active/stale, `removed=1` только stale), `publication_attempts`; 956 тестов на момент verify | `docs/06-implementation/T-15.md`, `docs/07-verification/T-15.md` |
+| T-14 | **`verified`** (D-148): структурные блоки + узкий набор D-145; FN задокументированы (включая markdown-префиксы); клауза `, then <глагол>` по whitelist; spec §5.4/§6.6/§8.4/§11.3 → D-144; принят узкий остаточный FP; 1083 теста на момент verify | `docs/06-implementation/T-14.md`, `docs/07-verification/T-14.md` |
+| T-13 | **`verified`** (D-149, раунд 2): `task.json.caps` из clamped `ReviewCaps.from_settings`; F-2 закрыт изолирующей мутацией; caps/severity/language/empty/partial и readability fixture-чек-лист (D-135); 1127 тестов | `docs/06-implementation/T-13.md`, `docs/07-verification/T-13.md` |
+| T-16 | **`verified`** (D-152, раунд 3): JSON-логи с allowlist-изоляцией, все 18 метрик §12.2, `/metrics` internal-only, `poll_total` через реальный `poll_once`, histograms с наблюдениями, `duplicates_total{review}`, `service=api/worker/poller`; 1203 теста | `docs/06-implementation/T-16.md`, `docs/07-verification/T-16.md` |
+| T-12 | **`verified`** (D-153): контракт security-кода (`SECURITY`/`runner_forbidden_tool`/`retryable=False`), `ALLOWED_TOOLS` сверяется с `opencode.jsonc`, детерминизм `severity→path→line→id`, AC-26 host+live; follow-up F-1 → T-18, F-2 → B-W2-10; 1233 теста | `docs/06-implementation/T-12.md`, `docs/07-verification/T-12.md` |
+| T-17 | **`verified`** (D-155, раунд 2): purge в периодическом sweeper-е с батчами, `poll_cursors` не трогаются, миграция `0002_retention_indexes` идемпотентна (PG), runbook-команды исполняются тестом; 1265 тестов | `docs/06-implementation/T-17.md`, `docs/07-verification/T-17.md` |
+| T-18 | **`verified`** (D-159, раунд 3): egress `internal=True` + проверка флага + fail-closed на небезопасную сеть; manual-probe реально проходит и проверяет отсутствие default-route; negative control; fail-open D-154 закрыт; AC-16/AC-18/AC-19/AC-26; 1311 тестов | `docs/06-implementation/T-18.md`, `docs/07-verification/T-18.md` |
 
-Дополнительно к evidence задачи: прогон полного набора тестов с PostgreSQL
-(`TEST_DATABASE_URL`), `ruff`/`format`/`mypy`/`uv lock --check` — те же гейты,
-что в W1.
+Дополнительно к evidence задачи: полный набор тестов с PostgreSQL
+(`TEST_DATABASE_URL`) — **1311 passed, 1 deselected (manual)**; `ruff`/`format`/
+`mypy`/`uv lock --check` зелёные. Коммиты: `1577966` (T-15/T-14/T-13/T-16),
+`af5a8a6` (T-12/T-17/T-18).
+
+Открытые follow-up (вне W2): **B-W2-10** — повторяемый тест параллельности
+сабагентов (T-12 F-2, D-154) → условие W3/T-19; `GITHUB_PAT` — долг B-9
+(D-126); live-egress в операторском окружении — manual (B-W2-1).
 
 ## 8. Changelog плана
 
@@ -383,6 +390,12 @@ JSONL, allowlist инструментов, сканер, inspect-структу�
 | 2026-12-06 | **Смена политики T-14 (D-144/D-145).** После трёх раундов подгонки семантических маркеров (F-1 78% FP, F-8 пропуск инъекций, F-9 14/16 доменной прозы блокируется) блокируем только структурно объективное + узкий набор императивов D-145; `suspected_injection` — сигнал в лог без «усиления скана»; прочие формы — документированные FN. §3.1 T-14 переписан, §4/T-14 шаг обновлён; §5 добавлен B-W2-9 (остаточный риск принят); §6 добавлены D-144/D-145, помечены D-143 (superseded частично) и D-140 (отменён), добавлен D-W2-3 (fix spec); §7/§11 согласованы | Решение пользователя 2026-12-06; verifier T-14 F-8/F-9; D-144/D-145 |
 | 2026-12-07 | **T-14 `verified` (D-146/D-147/D-148).** 6 итераций: структурные блоки + узкий набор D-145, FN задокументированы (включая markdown-префиксы), клауза `, then <глагол>` ловится по whitelist, spec §5.4/§6.6/§8.4/§11.3 приведены к D-144; принят остаточный FP (глагол-существительное). 1083 теста на момент verify. §3 T-14 → `verified`; §6 добавлены D-146/D-147/D-148, D-W2-3 → `resolved`; §5 B-W2-9 → `accepted`; §4/§7/§11 обновлены | Verifier report `docs/07-verification/T-14.md`; D-148 |
 | 2026-12-07 | **T-13 реализован, verifier `NEEDS_WORK` (2 MINOR + 2 NIT).** T-13 → `in_progress (fix round F-1/F-2)`; §4 переписан под fix round (F-1 `task.json.caps` без clamp, F-2 тест-гап publisher-guard, F-3/F-4 NIT); §5 обновлён; §7/§11/§12 согласованы; **1120 passed** с PostgreSQL | Verifier report `docs/07-verification/T-13.md` |
+| 2026-12-07 | **T-13 `verified` (D-149, раунд 2):** `task.json.caps` из clamped `ReviewCaps.from_settings`, F-2 закрыт изолирующей мутацией; 1127 тестов. T-13 → `verified` | Verifier report `docs/07-verification/T-13.md`; D-149 |
+| 2026-12-07 | **T-16 `NEEDS_WORK` → `verified` (D-150/D-151/D-152).** Инцидент D-151: verifier откатил незакоммиченные правки `git checkout`; восстановлено byte-exact, прогресс закоммичен `1577966`, мутации — только в копии дерева (AGENTS §5). T-16 доведён: `poll_total` через `poll_once`, histograms с наблюдениями, `duplicates_total{review}`, `error_message`; 1203 теста. T-16 → `verified` | `docs/07-verification/T-16.md`; D-150…D-152 |
+| 2026-12-07 | **T-12 `verified` (D-153/D-154).** Контракт security-кода, `ALLOWED_TOOLS` из `opencode.jsonc`, детерминизм агрегации, AC-26 host+live; follow-up F-1 → T-18, F-2 → B-W2-10; 1233 теста | `docs/07-verification/T-12.md`; D-153/D-154 |
+| 2026-12-07 | **T-17 `verified` (D-155).** Purge в sweeper-е с батчами, миграция `0002_retention_indexes` идемпотентна (PG), runbook-команды исполняются тестом; 1265 тестов | `docs/07-verification/T-17.md`; D-155 |
+| 2026-12-07 | **T-18 `verified` (D-156/D-157/D-158/D-159) — W2 закрыт.** Egress-изоляция `internal=True` + проверка флага + fail-closed; manual-probe без default-route + negative control; fail-open D-154 закрыт. **T-12…T-18 все `verified`, 1311 тестов**, `1 deselected` (manual), линтеры/типы/lock зелёные; коммиты `1577966`/`af5a8a6`. §1/§3/§4/§5/§6/§7/§11/§12/§13 приведены к финальному состоянию: статус плана `done`, B-W2-1/2/3/6 → `resolved`, добавлен B-W2-10 (follow-up T-12 F-2 → T-19), B-W2-9 `accepted` | `docs/07-verification/T-18.md`; D-159 |
+| 2026-12-07 | **Финальная сверка плана (planner):** статус `done`, шапка/§4/§12/§13 — W2 закрыт, следующий шаг W3/T-19 по решению пользователя; аудит: нет `todo`/`in_progress` среди T-12…T-18, диапазоны решений D-129…D-159, таблицы валидны | W2 exit; D-159 |
 
 ## 9. Prerequisites
 
@@ -393,7 +406,7 @@ JSONL, allowlist инструментов, сканер, inspect-структу�
 | P-W2-3 | CA bundle Alfa-Bank (`B_CA_CERT_HOST_PATH`, `B_CA_CERT_CONTAINER_PATH`, `containers/compose.ca.yaml`) | реализовано в W1 (D-111/D-113); PEM вне репозитория | любой live-прогон B (T-12, T-18) |
 | P-W2-4 | Alfagen key в `ALFAGEN_API_KEY` (только env B) | действует; ключ не читается и не печатается (D-112/D-122) | T-12, T-18 live-часть |
 | P-W2-5 | Docker socket + `DOCKER_GID` для C app, риск принят D-079 | действует (D-109) | T-15 (container GC), T-18 (inspect) |
-| P-W2-6 | Стенд PR для live-проверок T-12/T-18 | PR #1 закрыт (D-128) — нужен новый стенд для live-части B; readability-часть T-13 от живого стенда больше не зависит (D-135) | T-12, T-18 (manual) |
+| P-W2-6 | Стенд PR для live-проверок T-12/T-18 | **не потребовался в W2:** T-12 подтверждён host+live (D-153), T-18 — egress live-probe и negative control (D-159); readability T-13 — fixture (D-135). Для W3/T-19 — по необходимости | T-12, T-18 (закрыто) |
 
 ## 10. Риски
 
@@ -401,133 +414,123 @@ JSONL, allowlist инструментов, сканер, inspect-структу�
 |---|---|---|---|
 | R-D-079 | C app имеет доступ к Docker socket (принято для прототипа, D-079) | Компрометация C = компрометация Docker host | B без socket/PAT/DB/host FS; egress только provider; T-18 добавляет inspect-проверки; остаточный риск фиксируется в runbook |
 | R-SC-1 | Supply chain OpenCode: pinned 2.4.2 и digest, но обновление вручную (spec §11.6, RD-1) | Регрессия поведения агентов/JSONL после обновления | T-12 закрепляет runtime-аудит `tool_names` и детерминизм; T-18 — fail closed на forbidden tool; обновление только после `debug config`/`debug agents` |
-| R-W2-1 | Перевод `caplog`-тестов на JSON-поля при default `LOG_FORMAT=json` | Тесты могут проверять подстроки старого текстового формата и ломаться | Проверять `level`/`event`/`message`/`run_id` как JSON-поля (D-131); `LOG_FORMAT=text` только для dev |
-| R-W2-2 | Индексы/миграция на живой БД | Ошибка Alembic блокирует T-17 и dry-run | Отдельная миграция `0002`, прогон на PostgreSQL, обратимость |
-| R-W2-3 | Caps/readability не проходят на реальных PR (RD-6) | T-13/T-19 не закрываются | Caps из настроек (D-133), fixture-чек-лист на 5 dry-run репозиториях (D-135), prompt tuning; живая оценка — T-19 |
-| R-W2-4 | Live-часть T-12/T-18 без окружения | DoD подтверждается только частично | Ручные проверки §5, явная пометка `manual` в evidence |
+| R-W2-1 | ~~Перевод `caplog`-тестов на JSON-поля~~ — **закрыт (D-152):** поведенческие тесты читают JSON-поля; allowlist-изоляция полей | — | Проверены `level`/`event`/`message`/`run_id` (D-131/D-152) |
+| R-W2-2 | ~~Индексы/миграция на живой БД~~ — **закрыт (D-155):** `0002_retention_indexes` идемпотентна (upgrade/downgrade/upgrade на PG) | — | Миграция проверена на PostgreSQL |
+| R-W2-3 | Caps/readability на реальных PR (RD-6) | T-19 | Caps из настроек (D-133/D-149), fixture-чек-лист на 5 dry-run репозиториях (D-135); живая оценка readability — T-19 |
+| R-W2-4 | ~~Live-часть T-12/T-18 без окружения~~ — **закрыт:** host+live AC-26 (D-153), egress live-probe + negative control (D-159); live-egress в операторском окружении остаётся manual (B-W2-1) | — | §5, пометка `manual` в evidence |
 
 ## 11. Exit criteria W2
 
-- [ ] T-12…T-18 выполнены и проверены (`verified`), у каждой есть отчёт
+W2 **закрыт** 2026-12-07: T-12…T-18 все `verified`, 1311 тестов с PostgreSQL
+(`1 deselected` — manual), линтеры/типы/lock зелёные. Все пункты закрыты,
+кроме двух явно отложенных.
+
+- [x] T-12…T-18 выполнены и проверены (`verified`), у каждой есть отчёт
       реализации и отчёт проверки в `docs/06-implementation/` и
-      `docs/07-verification/`. По состоянию на 2026-12-07: T-15 `verified`
-      (D-138), T-14 `verified` (D-148), T-13 `in_progress` (fix round).
-- [x] **T-15 закрыт:** статусы `validating`/`repairing`/`publishing`, включая
-      `repairing → running`; recovery без дубля review (AC-8); stale B-контейнеры
-      убираются sweeper-ом, **container GC подтверждён независимым live-probe**
-      (fresh/active/stale, `removed=1` только stale) — F-1/D-138, B-W2-8
-      `resolved`; `publication_attempts` наблюдается. Evidence:
-      `docs/06-implementation/T-15.md`, `docs/07-verification/T-15.md`.
-- [ ] Покрыты критерии приёмки: **AC-7, AC-8, AC-10, AC-11, AC-12, AC-13,
+      `docs/07-verification/`: T-15 (D-138), T-14 (D-148), T-13 (D-149),
+      T-16 (D-152), T-12 (D-153), T-17 (D-155), T-18 (D-159).
+- [x] Покрыты критерии приёмки: **AC-7, AC-8, AC-10, AC-11, AC-12, AC-13,
       AC-15, AC-16, AC-17, AC-19, AC-21, AC-22, AC-24, AC-25, AC-26** — каждый
-      подтверждён тестом/прогоном/логом, а не только заявлением.
-- [ ] Retention/purge работают: DB 30 дней, deliveries 7 дней, debug-артефакты
-      24 ч; данные не хранятся дольше (spec §10.6); индексы `finished_at`/
-      `received_at` применены миграцией.
-- [ ] Наблюдаемость (T-16 закрыт только при наличии обоих пунктов):
-      **JSON-логи по spec §12.1** — default `LOG_FORMAT=json`, канонические
-      события в поле `event`, текущие текстовые имена в `message`, поля
+      подтверждён тестом/прогоном/логом (AC-16/18/19/26 — D-159; AC-26 —
+      D-153; остальные — отчёты T-13/T-14/T-15/T-16).
+- [x] Статусы run `validating`/`repairing`/`publishing` (+ `repairing →
+      running`), recovery без дубля review (AC-8); stale B-контейнеры убираются
+      sweeper-ом, container GC подтверждён независимым live-probe — D-138,
+      B-W2-8 `resolved`; `publication_attempts` наблюдается.
+- [x] Retention/purge работают (DB 30 дней, deliveries 7 дней, debug-артефакты
+      24 ч, spec §10.6); индексы `finished_at`/`received_at` — миграция
+      `0002_retention_indexes`, идемпотентна на PostgreSQL (D-155).
+- [x] Наблюдаемость: **JSON-логи по spec §12.1** — default `LOG_FORMAT=json`,
+      канонические события в `event`, текстовые имена в `message`, поля
       `run_id`/`queue_wait_ms`/`app_version`/`spec_version`/`redacted_count`/
-      `dropped_findings`/`publication_attempts` присутствуют (D-131/D-134);
-      и **метрики по spec §12.2** — `GET /metrics` отдаёт все counters
-      (`webhook_total`, `poll_total`, `jobs_total`, `runs_total`,
-      `publication_total`, `retries_total`, `repair_total`, `duplicates_total`,
-      `redactions_total`, `blocked_total`), histograms (`run_duration_seconds`,
-      `queue_wait_seconds`, `opencode_duration_seconds`,
-      `publication_duration_seconds`) и gauges (`queue_depth`, `active_runs`,
-      `oldest_queued_age_seconds`, `disk_free_bytes`); по `run_id`
-      восстанавливается прогон (AC-25); в логах нет body/diff/секретов/PII.
-      Новых колонок в `runs` для этих полей нет (D-134).
-- [x] Output policy (T-14, D-144/D-145, **verified D-148**):
-      **структурные блоки работают** — hard
-      secret блокирует review; soft PII (email/телефон/`tel:`) редактируется в
-      `[REDACTED]` с `redacted_count`; внешние URL (при `BLOCK_EXTERNAL_URLS`),
-      raw JSON, severity table, shell-блок и automation note блокируют;
-      `SECRET_SCAN_ENABLED` влияет на поведение. `suspected_injection=true` —
-      **только security event в лог**, публикация разрешается (без «усиления
-      скана»). Узкий набор императивов D-145 блокирует. **Документированные FN**
-      (§3.1, таблица D-144/D-145) перечислены в evidence с причиной. **Spec
-      приведён к D-144:** §5.4/§6.6/§8.4/§11.3 обновлены (D-148), D-W2-3
-      `resolved`. Evidence: `docs/06-implementation/T-14.md`,
-      `docs/07-verification/T-14.md` (1083 теста).
-- [ ] T-13 (caps из настроек, severity, язык `auto`, empty/partial): критерий
-      **открыт до fix round** — F-1 (`task.json.caps` без clamp → контракт §5.8),
-      F-2 (тест-гап publisher-guard), F-3/F-4 NIT. Ожидает: clamped caps в
-      `task.json`, тесты publisher с заниженными caps, пересчёт evidence,
-      readability fixture-чек-лист (D-135); повторная проверка против §11.
-- [ ] Параллельные сабагенты: нет записи в checkout, `git status` чистый,
-      агрегация детерминирована, write-attempt → fail closed (AC-26);
-      runtime-аудит `tool_names` не содержит запрещённых инструментов (AC-19).
-- [ ] Runbook (`reviewer/README.md`) описывает запуск, остановку, конфигурацию,
-      purge/retention и поиск evidence; отдельно отмечен риск D-079.
-- [ ] Полный набор тестов с PostgreSQL, `ruff`/`format`/`mypy`/
-      `uv lock --check` зелёные; новых секретов/PII в репозитории и логах нет.
-- [ ] Отклонения D-129…D-148 отражены в этом плане и decision log; D-140
-      отменён, D-143 superseded (D-144/D-145), D-W2-3 `resolved` (D-148); новых
-      незафиксированных отклонений нет; spec правился только вне этого плана.
-- [ ] W3 (T-19) и deferred T-20…T-24 не начаты.
+      `dropped_findings`/`publication_attempts` (D-131/D-134); **метрики по
+      spec §12.2** — `/metrics` (internal-only) отдаёт все counters, histograms
+      и gauges; по `run_id` восстанавливается прогон (AC-25); в логах нет
+      body/diff/секретов/PII (D-152).
+- [x] Output policy (T-14, D-144/D-145, D-148): структурные блоки работают
+      (secrets, PII-redaction, external URL, raw JSON, severity table,
+      shell-блоки, automation note); `suspected_injection=true` — только
+      security event в лог; узкий набор D-145 блокирует; FN задокументированы;
+      spec §5.4/§6.6/§8.4/§11.3 приведены к D-144 (D-W2-3 `resolved`).
+- [x] T-13 (D-149): `task.json.caps` из clamped `ReviewCaps.from_settings`;
+      caps/severity/language/empty/partial подтверждены; readability
+      fixture-чек-лист на 5 dry-run репозиториях (D-135); F-2 закрыт
+      изолирующей мутацией.
+- [x] Параллельные сабагенты (T-12, D-153): нет записи в checkout, `git status`
+      чистый, агрегация детерминирована `severity→path→line→id`, write-attempt →
+      fail closed (AC-26 host+live); runtime-аудит `tool_names` по
+      `ALLOWED_TOOLS` (AC-19). **Отложено:** повторяемый тест параллельности —
+      B-W2-10 (follow-up F-2, D-154) → T-19.
+- [x] Security (T-18, D-159): egress B — `internal=True` + проверка флага +
+      fail-closed на небезопасную сеть; manual-probe без default-route +
+      negative control; fail-open D-154 закрыт; AC-16/AC-18/AC-19/AC-26.
+      **Отложено (manual):** live-egress в операторском окружении (sidecar/proxy
+      для доступа к провайдеру) — B-W2-1/принятый риск.
+- [x] Runbook (`reviewer/README.md`) описывает запуск, остановку, конфигурацию,
+      purge/retention, `--internal` для сети B и поиск evidence; отмечен риск
+      D-079 (D-155/D-158).
+- [x] Полный набор тестов с PostgreSQL — **1311 passed, 1 deselected (manual)**;
+      `ruff`/`format`/`mypy`/`uv lock --check` зелёные; новых секретов/PII в
+      репозитории и логах нет.
+- [x] Отклонения D-129…D-159 отражены в плане и decision log; D-140 отменён,
+      D-143 superseded (D-144/D-145), D-W2-3 `resolved` (D-148); spec правился
+      только вне этого плана (D-144/D-148).
+- [x] W3 (T-19) и deferred T-20…T-24 не начаты.
+
+**Отложено с причиной (не блокирует закрытие W2):**
+
+- [~] Повторяемый тест параллельности трёх сабагентов (T-12 F-2, D-154) —
+      только live-probe в отчёте; **B-W2-10** — условие входа W3/T-19.
+- [~] Live-egress в операторском окружении (доступ к провайдеру через
+      sidecar/proxy) — manual, B-W2-1; структурная изоляция и live-probe
+      `internal` подтверждены (D-157/D-159).
+- [~] Ротация `GITHUB_PAT` — технический долг **B-9** (D-126).
 
 ## 12. Как продолжить с чистого листа
 
 Новая сессия должна прочитать:
 
-1. `AGENTS.md`;
+1. `AGENTS.md` (в т.ч. §5 — мутации только в копии дерева, D-151);
 2. `docs/00-process/state.yaml`;
-3. `docs/00-process/decision-log.md` (в первую очередь D-079, D-111, D-122,
-   D-126…D-148);
-4. `docs/04-spec/spec.md` (§2.1/§2.2, §4.4, §5.3/§5.4, §6.3…§6.5, §7.3, §9.3,
-   §10.5/§10.6, §11, §12, §14, §15, §16.5);
-5. `docs/05-decomposition/decomposition.md` §3.3 (T-12…T-18) и §4 (трассировка);
+3. `docs/00-process/decision-log.md` (D-079, D-111, D-122, D-126…D-159);
+4. `docs/04-spec/spec.md` (§2.1/§2.2, §4.4, §5.3/§5.4, §6.3…§6.6, §7.3, §8.4,
+   §9.3, §10.1/§10.5/§10.6, §11, §12, §14, §15, §16.5);
+5. `docs/05-decomposition/decomposition.md` §3.3/§3.4 (T-12…T-19) и §4;
 6. этот план;
-7. последние отчёты: `docs/06-implementation/T-<N>.md` и
-   `docs/07-verification/T-<N>.md` для задач, помеченных `done`/`verified`
-   в §3.
+7. отчёты T-12…T-18: `docs/06-implementation/T-<N>.md` и
+   `docs/07-verification/T-<N>.md`.
 
-**Текущая точка:** **T-13 — fix round** (`NEEDS_WORK`, 2 MINOR + 2 NIT).
-T-15 **`verified`** (D-138) и T-14 **`verified`** (D-148); evidence —
-`docs/06-implementation/T-15.md`/`docs/07-verification/T-15.md` и
-`docs/06-implementation/T-14.md`/`docs/07-verification/T-14.md`.
+**Текущая точка:** **W2 `done`** (закрыт 2026-12-07). T-12…T-18 все
+`verified`; 1311 тестов с PostgreSQL, `1 deselected` (manual); коммиты
+`1577966` (T-15/T-14/T-13/T-16) и `af5a8a6` (T-12/T-17/T-18).
 `state.yaml` и `decision-log.md` ведёт оркестратор.
 
 **Что уже сделано:**
 
-- W1 закрыт: T-1…T-11 `verified`, live-прогоны подтверждены (D-114, D-119,
-  D-127), код закоммичен и запушен (`59e69da`, D-128), PR #1 закрыт без merge.
-- Утверждённые spec v1 и декомпозиция (D-076, D-077) не менялись.
-- Решения W2 зафиксированы: D-129 (порядок), D-130 (язык в C), D-131
-  (`LOG_FORMAT=json` по умолчанию, `event`/`message`, `/metrics`), D-132
-  (GC/purge в sweeper, индексы), D-133 (caps из настроек), D-134 (поля §12.1
-  только в логи/метрики, без новых колонок `runs`), D-135 (readability на
-  dry-run fixture-репозиториях), D-136 (стадии через `stage_reporter`),
-  D-137 (verifier T-15 раунд 1 `NEEDS_WORK`), D-138 (T-15 `APPROVE`),
-  D-140 (отменён), D-143 (superseded частично), D-144/D-145 (финальная output
-  policy), D-146/D-147/D-148 (T-14 `verified`: markdown-FN, whitelist клаузы,
-  компактные отчёты проверки, spec §5.4/§6.6/§8.4/§11.3 → D-144).
-- **T-15 `verified` (D-138):** стадии `validating`/`repairing`/`publishing`
-  (включая `repairing → running`), периодический sweeper, container GC и
-  `publication_attempts`. F-1 подтверждён независимым live-probe verifier-а
-  (fresh/active/stale, `removed=1` только stale), F-2 доказан мутацией, F-3
-  `repairing → running`, F-6 — 952→956. **956 passed** с PostgreSQL.
+- W1 закрыт: T-1…T-11 `verified` (D-114/D-119/D-127), код `59e69da` (D-128).
+- Утверждённые spec v1 и декомпозиция (D-076, D-077) не менялись; в W2
+  обновились разделы spec §5.4/§6.6/§8.4/§11.3 под D-144 (D-148) и §12.1
+  `service=api/worker/poller` (D-152).
+- Решения W2: D-129…D-145 (порядок, язык в C, `LOG_FORMAT=json`/`/metrics`,
+  GC/purge в sweeper + индексы, caps из настроек, поля §12.1 только в
+  лог/метрики, readability fixture-лист, стадии `stage_reporter`, output policy
+  D-144/D-145); D-146/D-147/D-148 (T-14 `verified`); D-149 (T-13 `verified`);
+  D-150/D-151/D-152 (T-16, инцидент `git checkout` → правило копии дерева);
+  D-153/D-154 (T-12 `verified` + follow-up); D-155 (T-17 `verified`);
+  D-156/D-157/D-158/D-159 (T-18 `verified`, egress `internal=True`, W2 закрыт).
+- Все задачи T-12…T-18 `verified` — см. §3/§7 с evidence.
 
-**Что идёт сейчас:** **T-13 fix round** — `implementer` закрывает F-1
-(`task.json.caps` из clamped `ReviewCaps.from_settings`), F-2 (тесты
-publisher-guard с заниженными `MAX_FINDINGS`/`MAX_INLINE_FINDINGS`) и NIT
-F-3/F-4 (пересчёт evidence, PR-текст сценария readability).
+**Что идёт сейчас:** ничего — W2 закрыт, новых задач в работе нет.
 
 **Что делать дальше:**
 
-1. Закрыть T-13 fix round (F-1/F-2/F-3/F-4), полный прогон тестов, затем
-   повторная verifier-проверка против §11; при `APPROVE` — T-13 → `verified`.
-2. После T-13 verified — **T-16** → T-12 → T-17 → T-18 (порядок D-129).
-3. T-16 делать по D-131/D-134: default `LOG_FORMAT=json`, канонические события
-   в `event`, текущие текстовые имена в `message`, поля §12.1 только в
-   лог/метрики, полный набор метрик §12.2 на `/metrics`. B-W2-4 снят решением
-   D-134 — решения за implementer-а здесь больше не нужны.
-4. T-13 readability закрывать fixture-чек-листом на 5 dry-run репозиториях
-   (D-135); живая ручная оценка — T-19. B-W2-7 снят.
-5. Перед T-17 заложить Alembic `0002` (индексы `finished_at`/`received_at`).
-6. Перед live-частью T-12/T-18 — поднять окружение (P-W2-1), CA (P-W2-3) и
-   определить стенд PR (P-W2-6).
+1. **W3 / T-19** — независимая приёмка spec (исполнитель `verifier`) — только
+   по отдельному решению пользователя. Условие входа: закрыть **B-W2-10**
+   (повторяемый тест параллельности сабагентов, T-12 F-2/D-154) либо явно
+   принять как manual-проверку с evidence.
+2. Перед выходом из разработки — ротация `GITHUB_PAT` (долг B-9, D-126) и
+   проверка live-egress B в операторском окружении (sidecar/proxy, B-W2-1).
+3. Deferred T-20…T-24 не начинать без отдельного решения.
 
 **Что нельзя трогать:**
 
@@ -537,37 +540,51 @@ F-3/F-4 (пересчёт evidence, PR-текст сценария readability).
   оркестратор;
 - `.opencode/` (dev harness) и артефакты фаз вне `reviewer/`;
 - `docs/06-implementation/plans/w1-vertical-slice.md` (закрытый план W1);
-- deferred T-20…T-24 и W3/T-19;
+- deferred T-20…T-24 и W3/T-19 — без отдельного решения;
 - `.env` и secret store — не читать, не печатать, не грепать, не
   `source`-ить, не интерполировать (D-112, D-122); `docker compose config`
-  запрещён.
+  запрещён;
+- `git checkout`/`git restore`/`git stash` в рабочем дереве — запрещены;
+  мутации — только в копии дерева (D-151, AGENTS §5).
 
 **Где evidence:** `docs/06-implementation/T-12.md`…`T-18.md` и
-`docs/07-verification/T-12.md`…`T-18.md` (по мере выполнения, §7);
-историческое evidence W1 — `docs/06-implementation/T-1.md`…`T-11.md`,
-`docs/06-implementation/T-10-control-run.md`, `docs/07-verification/T-1.md`…
-`T-11.md`; сводки — §7 этого плана и §7 плана W1.
+`docs/07-verification/T-12.md`…`T-18.md` (§7); историческое evidence W1 —
+`docs/06-implementation/T-1.md`…`T-11.md`, `docs/06-implementation/T-10-control-run.md`,
+`docs/07-verification/T-1.md`…`T-11.md`; сводки — §7 этого плана и §7 плана W1.
 
 ## 13. Критерии завершения волны/эпика
 
-**Статус волны: `in_progress` (открыт 2026-12-06).**
+**Статус волны: `done` (закрыт 2026-12-07).**
 
-- [ ] Все задачи §3 в статусе `done` или `verified`; для каждой есть отчёт
-      реализации и отчёт проверки; нет `in_progress`/`blocked` без явной
-      причины (по состоянию на 2026-12-07: T-15 `verified` (D-138), T-14
-      `verified` (D-148), T-13 `in_progress` (fix round), остальные `todo`).
-- [ ] Exit criteria §11 W2 выполнены полностью; каждый AC из списка §11 имеет
-      evidence-ссылку, а не только отметку.
-- [ ] Отклонения и уточнения отражены: D-129…D-148 в §6 и decision log;
+- [x] Все задачи §3 в статусе `done` или `verified`; у каждой есть отчёт
+      реализации и отчёт проверки. T-15 (D-138), T-14 (D-148), T-13 (D-149),
+      T-16 (D-152), T-12 (D-153), T-17 (D-155), T-18 (D-159) — все `verified`;
+      `in_progress`/`blocked` среди T-12…T-18 нет.
+- [x] Exit criteria §11 W2 выполнены полностью; каждый AC из списка §11 имеет
+      evidence-ссылку (см. §7 и отчёты проверок).
+- [x] Отклонения и уточнения отражены: D-129…D-159 в §6 и decision log;
       D-140 отменён, D-143 superseded (D-144/D-145), D-W2-3 `resolved` (D-148);
-      D-W2-1/D-W2-2 закрыты решениями D-134/D-135, а не забыты.
-- [ ] Блокеры B-W2-1…B-W2-9 закрыты или явно переведены в `deferred`/
-      tech debt с причиной и владельцем (B-W2-8 закрыт — live-probe GC, D-138;
-      B-W2-9 — принятый остаточный риск prompt injection, D-144/D-148).
-- [ ] План обновлялся после каждой задачи: статусы, текущий фокус, evidence,
+      D-W2-1/D-W2-2 закрыты решениями D-134/D-135.
+- [x] Блокеры: B-W2-1/2/3/6/7/8 `resolved`, B-W2-4 `resolved` (D-134);
+      B-W2-5 остаётся `deferred` (B-9, D-126); B-W2-9 — принятый риск
+      (D-144/D-148); B-W2-10 — follow-up, условие входа W3/T-19 (не блокирует
+      закрытие W2).
+- [x] План обновлялся после каждой задачи: статусы, текущий фокус, evidence,
       changelog; план позволяет продолжить работу без истории чата.
-- [ ] Ограничения W2 соблюдены: spec не переписан, W3 (T-19) и deferred
-      T-20…T-24 не начаты, кода вне `reviewer/` нет.
-- [ ] Технический долг зафиксирован: ротация `GITHUB_PAT` — B-9 (D-126);
-      стенд PR для live-части T-12/T-18 — P-W2-6. Readability T-13 от живого
-      стенда не зависит (D-135).
+- [x] Ограничения W2 соблюдены: spec правился только вне этого плана (§5.4/
+      §6.6/§8.4/§11.3 — D-148; §12.1 `service` — D-152); W3 (T-19) и deferred
+      T-20…T-24 не начаты; кода вне `reviewer/` нет.
+- [x] Технический долг зафиксирован: ротация `GITHUB_PAT` — B-9 (D-126);
+      повторяемая параллельность сабагентов — **B-W2-10** → T-19; live-egress в
+      операторском окружении — manual (B-W2-1).
+- [x] Итоговые проверки: **1311 passed** с PostgreSQL, `1 deselected` (manual),
+      `ruff`/`format`/`mypy`/`uv lock --check` зелёные; код закоммичен
+      (`1577966`, `af5a8a6`).
+
+**Отложено (с пометкой, не блокирует закрытие W2):**
+
+- [~] Повторяемый тест параллельности сабагентов (T-12 F-2, D-154) — B-W2-10,
+      условие W3/T-19.
+- [~] Live-egress B в операторском окружении (sidecar/proxy) — manual, B-W2-1;
+      структурная изоляция и live-probe `internal` подтверждены (D-157/D-159).
+- [~] Ротация `GITHUB_PAT` — технический долг B-9 (D-126).
